@@ -1,0 +1,23 @@
+{
+  "refreshMinutes": 15,
+  "origin": "Your Home or Office Address",
+  "travel": {
+    "enabled": true,
+    "lookaheadDays": 14,
+    "bufferMinutes": 15,
+    "inferLocationFromTitle": true,
+    "useAgent": true,
+    "agentModel": "",
+    "agentEffort": "low",
+    "renderMap": true,
+    "autoReminder": true,
+    "reminderLookaheadDays": 7,
+    "googleMapsApiKey": ""
+  },
+  "calendars": [
+    {
+      "name": "Google",
+      "url": "https://calendar.google.com/calendar/ical/YOUR_CALENDAR_ID/private-YOUR_SECRET_TOKEN/basic.ics"
+    }
+  ]
+}

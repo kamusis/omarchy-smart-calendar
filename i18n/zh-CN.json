@@ -1,0 +1,27 @@
+{
+  "agenda.today": "今天",
+  "agenda.allDay": "全天",
+  "agenda.noEvents": "当天暂无日程",
+  "agenda.loading": "正在同步 Google 日历…",
+  "agenda.refresh": "刷新日程",
+  "agenda.setupTitle": "连接 Google Calendar",
+  "agenda.setupHint": "将 Google 日历的 iCal 私有地址（.ics）填入 ~/.config/omarchy/calendar.json",
+  "agenda.openConfig": "编辑配置",
+  "agenda.openWeb": "打开网页日历",
+  "agenda.count": {
+    "other": "%1 条日程"
+  },
+  "agenda.error": "同步失败：%1",
+  "travel.calculating": "正在后台计算路线…",
+  "travel.driveLeave": "驾车约 %1 分钟 (%2 km) · 建议 %3 出发",
+  "travel.driveOnly": "驾车约 %1 分钟 (%2 km)",
+  "travel.openMaps": "在 Google Maps 中查看地址",
+  "travel.openDirections": "打开 Google Maps 驾车导航",
+  "travel.joinMeeting": "加入 %1",
+  "travel.from": "出发地：%1",
+  "travel.via": "主要路线：%1",
+  "travel.buffer": "含 %1 分钟停车/余量",
+  "travel.reminderOn": "已设 %1 出发提醒（点击取消）",
+  "travel.reminderOff": "出发提醒已关闭（点击设为 %1）",
+  "travel.openMapHint": "打开 Google Maps 导航 ↗"
+}

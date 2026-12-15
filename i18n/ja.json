@@ -1,0 +1,27 @@
+{
+  "agenda.today": "今日",
+  "agenda.allDay": "終日",
+  "agenda.noEvents": "予定はありません",
+  "agenda.loading": "Google カレンダーを同期中…",
+  "agenda.refresh": "カレンダーを更新",
+  "agenda.setupTitle": "Google カレンダーを接続",
+  "agenda.setupHint": "Google カレンダーの非公開 iCal アドレス (.ics) を ~/.config/omarchy/calendar.json に貼り付けてください",
+  "agenda.openConfig": "設定を編集",
+  "agenda.openWeb": "Google カレンダー",
+  "agenda.count": {
+    "other": "%1 件の予定"
+  },
+  "agenda.error": "同期に失敗しました: %1",
+  "travel.calculating": "ルートを計算中…",
+  "travel.driveLeave": "車で約 %1 分 (%2 km) · %3 出発目安",
+  "travel.driveOnly": "車で約 %1 分 (%2 km)",
+  "travel.openMaps": "Google マップで場所を開く",
+  "travel.openDirections": "Google マップでルート案内を開く",
+  "travel.joinMeeting": "%1 に参加",
+  "travel.from": "出発地: %1",
+  "travel.via": "主な経路: %1",
+  "travel.buffer": "駐車・余裕時間 %1 分を含む",
+  "travel.reminderOn": "%1 の出発リマインダー設定済み（クリックで解除）",
+  "travel.reminderOff": "出発リマインダー停止中（クリックで %1 に設定）",
+  "travel.openMapHint": "Google マップで開く ↗"
+}

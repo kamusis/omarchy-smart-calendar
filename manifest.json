@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.kamusis.smart-calendar",
+  "name": "Smart Calendar",
+  "version": "1.0.0",
+  "author": "kamusis",
+  "description": "Clock & calendar panel with Google Calendar (.ics) sync, AI location extraction, route map thumbnails, driving ETAs, and automatic Omarchy departure reminders.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Smart Calendar",
+    "description": "Clock & calendar with ICS agenda, route maps, driving ETAs, and departure reminders",
+    "category": "Time",
+    "allowMultiple": false,
+    "defaultSection": "center"
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.clock"
+  }
+}

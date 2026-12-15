@@ -1,0 +1,28 @@
+{
+  "agenda.today": "TODAY",
+  "agenda.allDay": "ALL DAY",
+  "agenda.noEvents": "No events scheduled",
+  "agenda.loading": "Syncing Google Calendar…",
+  "agenda.refresh": "Refresh calendar",
+  "agenda.setupTitle": "Connect Google Calendar",
+  "agenda.setupHint": "Paste your iCal secret address (.ics) into ~/.config/omarchy/calendar.json",
+  "agenda.openConfig": "Edit config",
+  "agenda.openWeb": "Google Calendar",
+  "agenda.count": {
+    "one": "%1 event",
+    "other": "%1 events"
+  },
+  "agenda.error": "Sync failed: %1",
+  "travel.calculating": "Calculating route…",
+  "travel.driveLeave": "Drive ~%1 min (%2 km) · Leave by %3",
+  "travel.driveOnly": "Drive ~%1 min (%2 km)",
+  "travel.openMaps": "Open in Google Maps",
+  "travel.openDirections": "Google Maps driving navigation",
+  "travel.joinMeeting": "Join %1",
+  "travel.from": "From: %1",
+  "travel.via": "Via: %1",
+  "travel.buffer": "Includes %1 min buffer",
+  "travel.reminderOn": "Departure reminder armed for %1 (click to mute)",
+  "travel.reminderOff": "Departure reminder muted (click to set for %1)",
+  "travel.openMapHint": "Open Google Maps ↗"
+}

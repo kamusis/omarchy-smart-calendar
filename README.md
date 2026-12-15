@@ -20,8 +20,8 @@ A drop-in replacement for Omarchy's built-in clock & calendar panel (`omarchy.cl
   - Zero-key default via **OSRM** road-network routing + realistic urban traffic/parking buffer.
   - Optional **Google Routes API v2** (`TRAFFIC_AWARE`) when you provide your own `googleMapsApiKey` (automatically refreshes same-day traffic every 60 minutes).
 - **Automatic Native Omarchy Departure Reminders**:
-  - Arms native `systemd-run --user` timers compatible with `omarchy-reminder` and the top bar `omarchy.indicators` bell at each event's suggested departure time.
-  - Per-event bell toggle right inside the calendar card to mute or re-arm individual departure reminders.
+  - Automatically arms native `systemd-run --user` timers (compatible with `omarchy-reminder` and the top bar `omarchy.indicators` bell) **on the day of the event** so your reminder bell stays clean until the day you actually need to leave.
+  - Future days show a subtle scheduled bell (`󰂜`) inside the calendar card, with a one-click toggle to mute or re-enable per event.
 
 ## Installation
 
@@ -56,7 +56,7 @@ Copy [`calendar.example.json`](calendar.example.json) to `~/.config/omarchy/cale
     "agentEffort": "low",
     "renderMap": true,
     "autoReminder": true,
-    "reminderLookaheadDays": 7,
+    "reminderSameDayOnly": true,
     "googleMapsApiKey": ""
   },
   "calendars": [

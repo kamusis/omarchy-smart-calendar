@@ -22,6 +22,7 @@
   "travel.via": "主要路线：%1",
   "travel.buffer": "含 %1 分钟停车/余量",
   "travel.reminderOn": "已设 %1 出发提醒（点击取消）",
-  "travel.reminderOff": "出发提醒已关闭（点击设为 %1）",
+  "travel.reminderScheduled": "将于当天自动设 %1 出发提醒（点击取消）",
+  "travel.reminderOff": "出发提醒已关闭（点击开启 %1）",
   "travel.openMapHint": "打开 Google Maps 导航 ↗"
 }

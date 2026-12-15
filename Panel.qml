@@ -1306,6 +1306,7 @@ Panel {
                       readonly property bool hasMapImage: isPhysical && Boolean(travel && travel.mapImagePath)
                       readonly property bool canRemind: isPhysical && Boolean(travel && travel.leaveByIso)
                       readonly property bool reminderArmed: Boolean(travel && travel.reminderArmed)
+                      readonly property bool reminderScheduled: Boolean(travel && travel.reminderScheduled)
                       readonly property string displayLocation: {
                         if (isPhysical) {
                           var pName = root.sanitizePlain(travel.placeName, 60)
@@ -1411,12 +1412,14 @@ Panel {
                                 Text {
                                   anchors.centerIn: parent
                                   textFormat: Text.PlainText
-                                  text: reminderArmed ? "󰂚" : "󰪑"
+                                  text: reminderArmed ? "󰂚" : (reminderScheduled ? "󰂜" : "󰪑")
                                   color: remBtnMouse.containsMouse
                                     ? Style.hoverStateColor(root.contentForeground, Commons.Color.accent)
                                     : (reminderArmed
                                         ? Style.selectedStateColor(root.contentForeground, Commons.Color.accent)
-                                        : Qt.darker(root.contentForeground, 1.9))
+                                        : (reminderScheduled
+                                            ? Qt.darker(root.contentForeground, 1.45)
+                                            : Qt.darker(root.contentForeground, 2.0)))
                                   font.family: root.contentFontFamily
                                   font.pixelSize: Style.font.bodySmall
                                 }
@@ -1433,7 +1436,9 @@ Panel {
                                   visible: remBtnMouse.containsMouse
                                   text: reminderArmed
                                     ? strings.t("travel.reminderOn").arg(root.sanitizePlain(travel.leaveBy, 20))
-                                    : strings.t("travel.reminderOff").arg(root.sanitizePlain(travel.leaveBy, 20))
+                                    : (reminderScheduled
+                                        ? strings.t("travel.reminderScheduled").arg(root.sanitizePlain(travel.leaveBy, 20))
+                                        : strings.t("travel.reminderOff").arg(root.sanitizePlain(travel.leaveBy, 20)))
                                   fontFamily: root.contentFontFamily
                                 }
                               }

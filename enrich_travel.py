@@ -1033,19 +1033,28 @@ def sync_omarchy_reminders(
     travel_cfg: dict[str, Any],
     lang_code: str,
 ) -> bool:
-    """Sync Omarchy departure reminders for upcoming physical events. Returns True if changed."""
+    """Sync Omarchy departure reminders.
+
+    By default, live `omarchy-reminder` systemd timers are armed only on the
+    departure day (or within `reminderWindowHours`, default 6h across midnight)
+    so the top-bar reminder bell and `omarchy reminder show` stay uncluttered
+    until the day you actually need to leave. Future events stay marked
+    `reminderScheduled: true` and arm automatically on the day of the event.
+    """
     rdir = reminder_runtime_dir()
     if rdir is None or not shutil.which("systemd-run"):
         return False
 
     auto_enabled = travel_cfg.get("autoReminder", True) is not False
-    rem_days = max(1, min(30, int(travel_cfg.get("reminderLookaheadDays", 7) or 7)))
+    same_day_only = travel_cfg.get("reminderSameDayOnly", True) is not False
+    win_hours = max(1, min(168, int(travel_cfg.get("reminderWindowHours", 6) or 6)))
     prefs = load_reminder_prefs()
     muted_set = set(prefs["muted"])
     forced_set = set(prefs["forced"])
 
     now_local = dt.datetime.now().astimezone()
-    cutoff = now_local + dt.timedelta(days=rem_days)
+    today = now_local.date()
+    soon_cutoff = now_local + dt.timedelta(hours=win_hours)
     existing = list_active_cal_reminders()
 
     desired_units: set[str] = set()
@@ -1056,6 +1065,7 @@ def sync_omarchy_reminders(
             continue
         item["reminderMuted"] = tkey in muted_set
         item["reminderArmed"] = False
+        item["reminderScheduled"] = False
 
         if item.get("kind") != "physical":
             continue
@@ -1070,15 +1080,21 @@ def sync_omarchy_reminders(
         if leave_dt <= now_local + dt.timedelta(seconds=30):
             continue
 
-        should_arm = False
-        if tkey in muted_set:
-            should_arm = False
-        elif tkey in forced_set:
-            should_arm = True
-        elif auto_enabled and leave_dt <= cutoff:
-            should_arm = True
+        in_arm_window = (
+            (leave_dt.date() == today or leave_dt <= soon_cutoff)
+            if same_day_only
+            else (leave_dt <= soon_cutoff)
+        )
 
-        if not should_arm:
+        if tkey in muted_set:
+            continue
+
+        if not in_arm_window and tkey not in forced_set:
+            if auto_enabled:
+                item["reminderScheduled"] = True
+            continue
+
+        if not auto_enabled and tkey not in forced_set:
             continue
 
         unit_base = f"{CAL_REMINDER_PREFIX}{tkey}"
@@ -1090,6 +1106,8 @@ def sync_omarchy_reminders(
         drive_min = int(item.get("driveMinutes", 0) or 0)
         start_time = str(ev.get("sortKey", "") or "")
         message = format_reminder_message(lang_code, ev_title, start_time, place, drive_min)
+        if leave_dt.date() != today:
+            message = f"[{leave_dt.strftime('%m-%d')}] {message}"
 
         target_epoch = int(leave_dt.timestamp())
         cur_epoch = existing.get(unit_base)
@@ -1135,13 +1153,14 @@ def handle_toggle_reminder(tkey: str, config_path: Path, events_path: Path, cach
     muted = set(prefs["muted"])
     forced = set(prefs["forced"])
 
-    currently_armed = bool(item.get("reminderArmed", False))
-    if currently_armed:
+    currently_active = bool(item.get("reminderArmed", False) or item.get("reminderScheduled", False))
+    if currently_active:
         muted.add(tkey)
         forced.discard(tkey)
     else:
         muted.discard(tkey)
-        forced.add(tkey)
+        if travel_cfg.get("autoReminder", True) is False:
+            forced.add(tkey)
 
     save_reminder_prefs({"muted": sorted(muted), "forced": sorted(forced)})
 

@@ -23,6 +23,7 @@
   "travel.via": "Via: %1",
   "travel.buffer": "Includes %1 min buffer",
   "travel.reminderOn": "Departure reminder armed for %1 (click to mute)",
-  "travel.reminderOff": "Departure reminder muted (click to set for %1)",
+  "travel.reminderScheduled": "Auto-reminder scheduled for %1 on event day (click to mute)",
+  "travel.reminderOff": "Departure reminder muted (click to enable for %1)",
   "travel.openMapHint": "Open Google Maps ↗"
 }

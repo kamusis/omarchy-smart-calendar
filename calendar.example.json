@@ -11,7 +11,7 @@
     "agentEffort": "low",
     "renderMap": true,
     "autoReminder": true,
-    "reminderLookaheadDays": 7,
+    "reminderSameDayOnly": true,
     "googleMapsApiKey": ""
   },
   "calendars": [

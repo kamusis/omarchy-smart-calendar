@@ -10,8 +10,8 @@ A drop-in replacement for Omarchy's built-in clock & calendar panel (`omarchy.cl
 - **Private ICS Calendar Sync**: Reads one or more HTTPS `.ics` feeds (Google Calendar private iCal address, Fastmail, Nextcloud, iCloud, etc.) with RRULE recurrence expansion, timezone normalization, and local caching.
 - **Instant Opening (Background Pre-Computation)**: Travel lookups never block opening the panel. Whenever the calendar syncs in the background, upcoming events are enriched asynchronously and cached in `~/.cache/omarchy/calendar-travel.json`.
 - **Smart Location & Venue Extraction**:
-  - Works out of the box with messy location strings (venue names, parenthetical notes, station distances) and can even detect physical venues mentioned inside event titles when `location` is empty.
-  - Uses your configured Omarchy default agent (`agy`, `claude`, `codex`, `pi`, or `opencode`) in sandboxed headless mode when available, and gracefully degrades to deterministic geocoding + routing if no agent is configured.
+  - Works out of the box with deterministic address parsing + geocoding (GSI Japan / Nominatim) — **no AI provider is contacted unless you explicitly opt in**.
+  - Optional **opt-in** (`"useAgent": true`) tool-free AI enrichment cleans noisy venue strings, extracts venues mentioned inside event titles when `location` is empty, and adds localized departure/parking notes using strictly tool-free inference (OpenAI-compatible HTTPS/loopback endpoint, `pi --no-tools`, or `claude --tools ""`).
   - Detects online meeting URLs (Zoom, Google Meet, Microsoft Teams, Webex, etc.) and displays a one-click **Join** pill instead of a driving route.
 - **Embedded Route Map Thumbnails**:
   - Renders crisp local route preview PNGs (`pycairo` + GSI Pale in Japan / OpenStreetMap worldwide) showing primary & alternative routes, origin/destination markers, and a duration/distance pill.
@@ -50,10 +50,14 @@ Copy [`calendar.example.json`](calendar.example.json) to `~/.config/omarchy/cale
     "enabled": true,
     "lookaheadDays": 14,
     "bufferMinutes": 15,
+    "useAgent": false,
     "inferLocationFromTitle": true,
-    "useAgent": true,
+    "agentRunner": "auto",
     "agentModel": "",
     "agentEffort": "low",
+    "llmEndpoint": "",
+    "llmModel": "",
+    "llmApiKey": "",
     "renderMap": true,
     "autoReminder": true,
     "reminderSameDayOnly": true,
@@ -89,7 +93,7 @@ To upgrade from free OSRM routing to Google's traffic-aware predictions:
   - `python3` (standard library only for ICS sync, geocoding, and routing)
 - **Optional (graceful fallback if absent)**:
   - `python-cairo` (`pycairo`) — for rendering local route map thumbnails
-  - Any Omarchy default coding agent CLI (`agy`, `claude`, `codex`, `pi`, or `opencode`) — for AI location normalization & contextual tips
+  - Tool-free AI backend (only used if you explicitly set `"useAgent": true`): either a direct OpenAI-compatible HTTP endpoint (`travel.llmEndpoint` + `travel.llmModel`), `pi` (`--no-tools --no-extensions --no-mcp --no-skills --no-context-files --no-prompt-templates --no-session`), or `claude` (`--tools "" --strict-mcp-config --setting-sources "" --no-session-persistence`)
   - `systemd-run` / `omarchy-reminder` — for automatic departure reminder timers
 
 ## Network, Background Tasks & Privacy Disclosure
@@ -100,7 +104,10 @@ To upgrade from free OSRM routing to Google's traffic-aware predictions:
   - Routing: `router.project-osrm.org` (default) or `routes.googleapis.com` (only if you supply `googleMapsApiKey`).
   - Map tiles (only when `renderMap` is `true` and `pycairo` is installed): `cyberjapandata.gsi.go.jp` (Japan) or `tile.openstreetmap.org` (worldwide), cached locally under `~/.cache/omarchy/travel-tiles/`.
   - Origin fallback (only if `origin` and Omarchy Weather location are both unset): `geo.omarchy.org`.
-- **Headless Agent**: When `travel.useAgent` is `true`, upcoming events within `lookaheadDays` are sent in a single sandboxed batch to your local `omarchy-default-agent` CLI; temporary `agy` conversations are cleaned up automatically. Set `"useAgent": false` to disable AI enrichment completely.
+- **Opt-In Tool-Free AI Enrichment (OFF by default)**:
+  - AI enrichment is **disabled by default** (`useAgent` defaults to `false`). No calendar data is sent to any AI model or CLI unless you explicitly set `"useAgent": true` in `~/.config/omarchy/calendar.json`.
+  - **Data disclosed when opted in**: For upcoming events within `lookaheadDays` (excluding past events and online meeting URLs), the batch sends `date`, `time`, `allDay`, `title`, `location`, and your configured `origin` (address string + coordinates) to your chosen AI provider.
+  - **Tool-free execution boundary**: Every supported AI path is strictly tool-free (pure HTTP Chat Completions without tools/functions, `pi` with all tools/extensions/MCP/skills/context files disabled, or `claude` with `--tools "" --strict-mcp-config --setting-sources ""`), executed in an empty temporary working directory so untrusted calendar text cannot trigger filesystem or shell actions. Runners without a hard tool-free switch are intentionally unsupported.
 - **Reminders**: When `travel.autoReminder` is `true`, user-scoped `systemd-run --user` timers (`omarchy-reminder-0m-cal-*`) are managed in `$XDG_RUNTIME_DIR/omarchy-reminders`. Set `"autoReminder": false` to disable.
 - **Local storage**: Secrets stay only in your `~/.config/omarchy/calendar.json` (mode `0600`); caches live under `~/.cache/omarchy/` (mode `0600`).
 

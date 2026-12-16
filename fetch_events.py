@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -675,14 +676,43 @@ def parse_ics_events(
     return occurrences
 
 
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow at most 5 redirects strictly over HTTPS (no scheme downgrades or local file schemes)."""
+
+    def __init__(self, max_hops: int = 5) -> None:
+        super().__init__()
+        self._max_hops = max_hops
+        self._hops = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        self._hops += 1
+        if self._hops > self._max_hops:
+            raise urllib.error.HTTPError(req.full_url, code, "Too many redirects", headers, fp)
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        parsed = urllib.parse.urlparse(resolved)
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            raise urllib.error.HTTPError(req.full_url, code, "Non-HTTPS redirect blocked", headers, fp)
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if new_req is not None:
+            for sensitive in ("Authorization", "Cookie"):
+                new_req.remove_header(sensitive)
+        return new_req
+
+
 def fetch_https_ics(url: str) -> str:
-    if not url.startswith("https://"):
+    parsed = urllib.parse.urlparse((url or "").strip())
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
         raise ValueError("Only https:// ICS URLs are permitted")
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "Omarchy-Smart-Calendar/1.0 (+https://github.com/kamusis/omarchy-smart-calendar)"},
     )
-    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.HTTPSHandler())
+    opener.add_handler(_HttpsOnlyRedirectHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    with opener.open(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
         chunks: list[bytes] = []
         total = 0
         while True:

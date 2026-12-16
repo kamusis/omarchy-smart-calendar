@@ -183,12 +183,68 @@ def format_reminder_message(
     return f"Time to leave: {title}" + (f" ({' · '.join(details)})" if details else "")
 
 
+def _url_origin(url: str) -> tuple[str, str, int]:
+    parsed = urllib.parse.urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return scheme, host, port
+
+
+class _SameOriginHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow at most 3 HTTPS redirects strictly within the initial request origin."""
+
+    def __init__(self, expected_origin: tuple[str, str, int], max_hops: int = 3) -> None:
+        super().__init__()
+        self._expected_origin = expected_origin
+        self._max_hops = max_hops
+        self._hops = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        self._hops += 1
+        if self._hops > self._max_hops:
+            raise urllib.error.HTTPError(req.full_url, code, "Too many redirects", headers, fp)
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        target_origin = _url_origin(resolved)
+        if target_origin[0] != "https" or target_origin != self._expected_origin:
+            raise urllib.error.HTTPError(
+                req.full_url, code, "Cross-origin or non-HTTPS redirect blocked", headers, fp
+            )
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if new_req is not None:
+            for sensitive in ("Authorization", "X-Goog-Api-Key", "Cookie"):
+                new_req.remove_header(sensitive)
+        return new_req
+
+
+def _build_safe_opener(
+    *, allow_loopback_http: bool = False, redirect_handler: urllib.request.BaseHandler | None = None
+) -> urllib.request.OpenerDirector:
+    """Build an OpenerDirector without FileHandler/FTPHandler and with explicit redirect policy."""
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.HTTPSHandler())
+    if allow_loopback_http:
+        opener.add_handler(urllib.request.HTTPHandler())
+    if redirect_handler is not None:
+        opener.add_handler(redirect_handler)
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    return opener
+
+
 def http_get_bytes(url: str, headers: dict[str, str] | None = None, timeout: int = HTTP_TIMEOUT) -> bytes:
+    parsed = urllib.parse.urlparse((url or "").strip())
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("Only https:// GET requests are permitted")
     hdrs = {"User-Agent": USER_AGENT}
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, headers=hdrs)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    opener = _build_safe_opener(
+        allow_loopback_http=False,
+        redirect_handler=_SameOriginHttpsRedirectHandler(_url_origin(url)),
+    )
+    with opener.open(req, timeout=timeout) as resp:
         return resp.read(2 * 1024 * 1024)
 
 
@@ -200,6 +256,11 @@ def http_get_json(url: str, headers: dict[str, str] | None = None, timeout: int 
 def http_post_json(
     url: str, payload: dict[str, Any], headers: dict[str, str] | None = None, timeout: int = HTTP_TIMEOUT
 ) -> Any:
+    """POST JSON with redirects disabled so credentials/data never leave the configured destination."""
+    if not is_safe_llm_endpoint(url):
+        raise ValueError("POST URL must be https:// or loopback http://")
+    parsed = urllib.parse.urlparse(url.strip())
+    is_loopback_http = parsed.scheme.lower() == "http"
     body = json.dumps(payload).encode("utf-8")
     hdrs = {
         "User-Agent": USER_AGENT,
@@ -208,7 +269,9 @@ def http_post_json(
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, data=body, headers=hdrs, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    # No redirect handler attached: any 3xx response immediately raises HTTPError without following.
+    opener = _build_safe_opener(allow_loopback_http=is_loopback_http, redirect_handler=None)
+    with opener.open(req, timeout=timeout) as resp:
         data = resp.read(2 * 1024 * 1024)
     return json.loads(data.decode("utf-8", errors="replace"))
 
@@ -1004,9 +1067,8 @@ def arm_cal_reminder_unit(unit_base: str, target_dt: dt.datetime, message: str) 
         f"--unit={unit_base}",
         "bash",
         "-c",
-        'omarchy-notification-send -g 󰢌 "$(omarchy-i18n reminder.title)" "$1"; rm -f "$2"; omarchy-shell -q omarchy.indicators refresh >/dev/null 2>&1 || true',
+        'msg="$(cat -- "$1" 2>/dev/null || true)"; [ -n "$msg" ] && omarchy-notification-send -g 󰢌 "$(omarchy-i18n reminder.title)" "$msg"; rm -f -- "$1"; omarchy-shell -q omarchy.indicators refresh >/dev/null 2>&1 || true',
         "bash",
-        message,
         str(msg_file),
     ]
     try:

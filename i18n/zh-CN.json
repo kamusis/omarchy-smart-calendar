@@ -24,5 +24,6 @@
   "travel.reminderOn": "已设 %1 出发提醒（点击取消）",
   "travel.reminderScheduled": "将于当天自动设 %1 出发提醒（点击取消）",
   "travel.reminderOff": "出发提醒已关闭（点击开启 %1）",
-  "travel.openMapHint": "打开 Google Maps 导航 ↗"
+  "travel.openMapHint": "打开 Google Maps 导航 ↗",
+  "travel.aiDestination": "AI 增强目标：%1"
 }

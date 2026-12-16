@@ -25,5 +25,6 @@
   "travel.reminderOn": "Departure reminder armed for %1 (click to mute)",
   "travel.reminderScheduled": "Auto-reminder scheduled for %1 on event day (click to mute)",
   "travel.reminderOff": "Departure reminder muted (click to enable for %1)",
-  "travel.openMapHint": "Open Google Maps ↗"
+  "travel.openMapHint": "Open Google Maps ↗",
+  "travel.aiDestination": "AI enrichment: %1"
 }

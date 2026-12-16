@@ -298,6 +298,9 @@ Panel {
     if (travel.note) {
       lines.push(sanitizePlain(travel.note, 90))
     }
+    if (travel.aiDestination) {
+      lines.push(strings.t("travel.aiDestination").arg(sanitizePlain(travel.aiDestination, 80)))
+    }
     return lines.join("\n")
   }
 

@@ -5,10 +5,10 @@ Features:
 - Geocodes explicit physical event locations via GSI Japan / Nominatim and
   computes driving routes via Google Routes API v2 (TRAFFIC_AWARE, with
   alternative routes & polylines) or OSRM fallback.
-- Optional opt-in (`travel.useAgent: true`) tool-free AI location normalization
-  and title venue extraction via a direct OpenAI-compatible HTTP endpoint,
-  `pi --no-tools`, or `claude --tools ""` (strictly tool-free, zero shell/FS
-  permissions, isolated empty working directory).
+- Optional opt-in (`travel.aiEnrichment.enabled: true` with explicit `provider`)
+  tool-free AI location normalization and title venue extraction via a direct
+  OpenAI-compatible HTTP endpoint, `pi --no-tools`, or `claude --tools ""`
+  (strictly tool-free, prompt passed via stdin, isolated empty working dir).
 - Renders crisp HiDPI route map thumbnails locally using pycairo + map tiles
   (GSI Pale in Japan, OpenStreetMap worldwide) into ~/.cache/omarchy/travel-maps/.
 - Automatically arms/updates native Omarchy departure reminders (systemd user
@@ -55,7 +55,6 @@ TILES_DIR = CACHE_DIR / "travel-tiles"
 LOCK_PATH = CACHE_DIR / "calendar-travel.lock"
 WEATHER_LOC_PATH = Path.home() / ".local" / "state" / "omarchy" / "settings" / "weather.json"
 OMARCHY_LANG_PATH = Path.home() / ".local" / "state" / "omarchy" / "settings" / "language"
-DEFAULT_AGENT_PATH = Path.home() / ".config" / "omarchy" / "defaults" / "agent"
 
 HTTP_TIMEOUT = 10
 AGENT_TIMEOUT = 75
@@ -1181,20 +1180,7 @@ def handle_toggle_reminder(tkey: str, config_path: Path, events_path: Path, cach
 # ---------------------------------------------------------------------------
 
 ALLOWED_THINKING_LEVELS = {"off", "minimal", "low", "medium", "high"}
-
-
-def detect_default_agent() -> str:
-    if DEFAULT_AGENT_PATH.exists():
-        val = DEFAULT_AGENT_PATH.read_text(encoding="utf-8", errors="ignore").strip()
-        if val:
-            return val
-    try:
-        out = subprocess.check_output(["omarchy-default-agent"], text=True, timeout=3).strip()
-        if out:
-            return out
-    except Exception:
-        pass
-    return ""
+ALLOWED_AI_PROVIDERS = {"http", "pi", "claude"}
 
 
 def is_safe_llm_endpoint(url: str) -> bool:
@@ -1204,6 +1190,80 @@ def is_safe_llm_endpoint(url: str) -> bool:
     if parsed.scheme == "http" and (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1"):
         return True
     return False
+
+
+def format_safe_endpoint_label(url: str) -> str:
+    """Return scheme://host[:port]/path without credentials, query, or fragment."""
+    parsed = urllib.parse.urlparse((url or "").strip())
+    host = parsed.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    port = f":{parsed.port}" if parsed.port else ""
+    path = parsed.path or ""
+    return f"{parsed.scheme}://{host}{port}{path}"
+
+
+def resolve_ai_enrichment_config(travel_cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve explicit opt-in AI enrichment configuration and disclosed destination.
+
+    Legacy `travel.useAgent` and implicit `agentRunner: "auto"` are intentionally
+    ignored so users who copied older example configs must explicitly renew
+    consent via `travel.aiEnrichment` and choose a concrete destination.
+    """
+    raw = travel_cfg.get("aiEnrichment")
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("enabled") is not True:
+        return None
+
+    provider = str(raw.get("provider", "") or "").strip().lower()
+    if provider not in ALLOWED_AI_PROVIDERS:
+        return None
+
+    model = str(raw.get("model", "") or "").strip()
+    raw_effort = str(raw.get("effort", "low") or "low").strip().lower()
+    effort = raw_effort if raw_effort in ALLOWED_THINKING_LEVELS else "low"
+    infer_from_title = raw.get("inferLocationFromTitle", True) is not False
+
+    if provider == "http":
+        endpoint = str(raw.get("endpoint", "") or "").strip()
+        if not is_safe_llm_endpoint(endpoint) or not model:
+            return None
+        api_key = str(raw.get("apiKey", "") or os.environ.get("OMARCHY_CALENDAR_LLM_API_KEY", "")).strip()
+        dest_label = f"{format_safe_endpoint_label(endpoint)} ({model})"
+        return {
+            "provider": "http",
+            "endpoint": endpoint,
+            "model": model,
+            "apiKey": api_key,
+            "effort": effort,
+            "inferLocationFromTitle": infer_from_title,
+            "destination": dest_label,
+        }
+
+    if provider == "pi":
+        dest_label = f"pi ({model})" if model else "pi (configured default model)"
+        return {
+            "provider": "pi",
+            "endpoint": "",
+            "model": model,
+            "apiKey": "",
+            "effort": effort,
+            "inferLocationFromTitle": infer_from_title,
+            "destination": dest_label,
+        }
+
+    # provider == "claude"
+    dest_label = f"claude / Anthropic ({model})" if model else "claude / Anthropic (default)"
+    return {
+        "provider": "claude",
+        "endpoint": "",
+        "model": model,
+        "apiKey": "",
+        "effort": effort,
+        "inferLocationFromTitle": infer_from_title,
+        "destination": dest_label,
+    }
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -1255,16 +1315,16 @@ def parse_agent_results(raw_output: str) -> dict[str, dict[str, Any]]:
 def invoke_http_llm_batch(
     system_prompt: str,
     user_prompt: str,
-    travel_cfg: dict[str, Any],
+    ai_cfg: dict[str, Any],
 ) -> dict[str, dict[str, Any]]:
     """Pure tool-free OpenAI-compatible Chat Completions request (zero local tools)."""
-    endpoint = str(travel_cfg.get("llmEndpoint", "") or "").strip()
+    endpoint = str(ai_cfg.get("endpoint", "") or "").strip()
     if not is_safe_llm_endpoint(endpoint):
         return {}
-    model = str(travel_cfg.get("llmModel", "") or travel_cfg.get("agentModel", "") or "").strip()
+    model = str(ai_cfg.get("model", "") or "").strip()
     if not model:
         return {}
-    api_key = str(travel_cfg.get("llmApiKey", "") or os.environ.get("OMARCHY_CALENDAR_LLM_API_KEY", "")).strip()
+    api_key = str(ai_cfg.get("apiKey", "") or "").strip()
 
     headers: dict[str, str] = {}
     if api_key:
@@ -1295,24 +1355,26 @@ def invoke_tool_free_ai_batch(
     events: list[dict[str, Any]],
     origin_info: dict[str, Any],
     travel_cfg: dict[str, Any],
+    ai_cfg: dict[str, Any],
     lang_code: str,
 ) -> dict[str, dict[str, Any]]:
-    """Run strictly tool-free AI normalization (opt-in only).
+    """Run strictly tool-free AI normalization (explicit opt-in only).
 
-    Supported tool-free paths:
-    1. Direct OpenAI-compatible HTTPS/loopback endpoint (`travel.llmEndpoint`) — zero tools.
-    2. `pi` with `--no-tools --no-extensions --no-mcp --no-skills --no-context-files
-       --no-prompt-templates --no-session` in an empty temporary working directory.
-    3. `claude` with `--tools "" --strict-mcp-config --setting-sources ""
-       --no-session-persistence` in an empty temporary working directory.
+    Supported tool-free paths (selected explicitly via `travel.aiEnrichment.provider`):
+    1. `"http"` — Direct OpenAI-compatible HTTPS/loopback endpoint (`endpoint`) — zero tools.
+    2. `"pi"` — `pi -p --no-tools --no-extensions --no-mcp --no-skills --no-context-files
+       --no-prompt-templates --no-session` receiving prompt via stdin in an empty temp dir.
+    3. `"claude"` — `claude -p --tools "" --strict-mcp-config --setting-sources ""
+       --no-session-persistence` receiving prompt via stdin in an empty temp dir.
 
     Runners that cannot strictly disable tools/filesystem access are intentionally omitted.
     """
-    if not events:
+    if not events or not ai_cfg:
         return {}
 
-    agent_model = str(travel_cfg.get("agentModel", "") or "").strip()
-    raw_effort = str(travel_cfg.get("agentEffort", "low") or "low").strip().lower()
+    provider = str(ai_cfg.get("provider", "") or "").strip().lower()
+    agent_model = str(ai_cfg.get("model", "") or "").strip()
+    raw_effort = str(ai_cfg.get("effort", "low") or "low").strip().lower()
     thinking = raw_effort if raw_effort in ALLOWED_THINKING_LEVELS else "low"
     default_buffer = int(travel_cfg.get("bufferMinutes", 15) or 15)
     note_lang = language_prompt_name(lang_code)
@@ -1350,18 +1412,17 @@ def invoke_tool_free_ai_batch(
         f"{json.dumps(sanitized_events, ensure_ascii=False)}"
     )
 
-    # 1. Direct tool-free HTTP Chat Completions endpoint (if explicitly configured)
-    if str(travel_cfg.get("llmEndpoint", "") or "").strip():
-        return invoke_http_llm_batch(system_prompt, user_prompt, travel_cfg)
+    # 1. Direct tool-free HTTP Chat Completions endpoint
+    if provider == "http":
+        return invoke_http_llm_batch(system_prompt, user_prompt, ai_cfg)
 
-    # 2. Strictly tool-free local CLI runners only (pi / claude)
-    preferred = str(travel_cfg.get("agentRunner", "auto") or "auto").strip().lower()
-    default_agent = detect_default_agent()
+    # 2. Strictly tool-free local CLI runners (pi / claude) — prompt passed via stdin only
     schema_str = json.dumps(AGENT_BATCH_SCHEMA, ensure_ascii=False)
-    combined_prompt = f"{system_prompt}\n\n{user_prompt}"
+    combined_prompt = f"{system_prompt}\n\n{user_prompt}\n"
 
-    def build_pi_cmd() -> list[str]:
-        c = [
+    cmd: list[str] | None = None
+    if provider == "pi" and shutil.which("pi"):
+        cmd = [
             "pi",
             "-p",
             "--no-session",
@@ -1377,15 +1438,11 @@ def invoke_tool_free_ai_batch(
             thinking,
         ]
         if agent_model:
-            c += ["--model", agent_model]
-        c += ["--", combined_prompt]
-        return c
-
-    def build_claude_cmd() -> list[str]:
-        c = [
+            cmd += ["--model", agent_model]
+    elif provider == "claude" and shutil.which("claude"):
+        cmd = [
             "claude",
             "-p",
-            combined_prompt,
             "--tools",
             "",
             "--strict-mcp-config",
@@ -1398,30 +1455,17 @@ def invoke_tool_free_ai_batch(
             schema_str,
         ]
         if agent_model:
-            c += ["--model", agent_model]
-        return c
-
-    cmd: list[str] | None = None
-    if preferred == "pi" and shutil.which("pi"):
-        cmd = build_pi_cmd()
-    elif preferred == "claude" and shutil.which("claude"):
-        cmd = build_claude_cmd()
-    elif preferred == "auto":
-        if default_agent == "claude" and shutil.which("claude"):
-            cmd = build_claude_cmd()
-        elif shutil.which("pi"):
-            cmd = build_pi_cmd()
-        elif shutil.which("claude"):
-            cmd = build_claude_cmd()
+            cmd += ["--model", agent_model]
 
     if not cmd:
         return {}
 
     try:
-        # Execute in a fresh empty private temp directory so no workspace/user files are nearby
+        # Execute in a fresh empty private temp directory; private prompt data travels via stdin only
         with tempfile.TemporaryDirectory(prefix="omarchy-cal-ai-") as empty_cwd:
             proc = subprocess.run(
                 cmd,
+                input=combined_prompt,
                 cwd=empty_cwd,
                 capture_output=True,
                 text=True,
@@ -1529,16 +1573,18 @@ def main() -> int:
         api_key = str(travel_cfg.get("googleMapsApiKey", "") or os.environ.get("GOOGLE_MAPS_API_KEY", "")).strip()
         routing_provider = "google_routes" if api_key else "osrm"
         render_map_enabled = (travel_cfg.get("renderMap", True) is not False) and (cairo is not None)
-        use_agent = (not args.no_agent) and (travel_cfg.get("useAgent") is True)
+        ai_cfg = None if args.no_agent else resolve_ai_enrichment_config(travel_cfg)
+        use_agent = ai_cfg is not None
+        ai_destination = ai_cfg["destination"] if ai_cfg else ""
         origin_hash = hashlib.sha256(
-            f"{origin_info['origin']}|{origin_info['lat']:.5f},{origin_info['lon']:.5f}|{routing_provider}|{lang_code}|ai={int(use_agent)}|v3".encode(
+            f"{origin_info['origin']}|{origin_info['lat']:.5f},{origin_info['lon']:.5f}|{routing_provider}|{lang_code}|ai={ai_destination}|v4".encode(
                 "utf-8"
             )
         ).hexdigest()[:16]
 
         lookahead_days = max(1, min(60, int(travel_cfg.get("lookaheadDays", 14) or 14)))
         default_buffer = max(0, min(60, int(travel_cfg.get("bufferMinutes", 15) or 15)))
-        infer_from_title = use_agent and bool(travel_cfg.get("inferLocationFromTitle", True))
+        infer_from_title = bool(ai_cfg and ai_cfg.get("inferLocationFromTitle", True))
 
         now_local = dt.datetime.now().astimezone()
         now_iso = now_local.isoformat(timespec="seconds")
@@ -1649,6 +1695,7 @@ def main() -> int:
             "originSource": origin_info["originSource"],
             "originCoords": {"lat": origin_info["lat"], "lon": origin_info["lon"]},
             "routingProvider": routing_provider,
+            "aiDestination": ai_destination,
             "updatedAt": now_iso,
             "inProgressKeys": [ev["travelKey"] for ev in batch],
             "items": items,
@@ -1656,7 +1703,13 @@ def main() -> int:
 
         if not batch:
             rem_changed = sync_omarchy_reminders(items, events_by_key, travel_cfg, lang_code)
-            if changed or rem_changed or prev_cache.get("origin") != origin_info["origin"] or prev_cache.get("inProgressKeys"):
+            if (
+                changed
+                or rem_changed
+                or prev_cache.get("origin") != origin_info["origin"]
+                or prev_cache.get("aiDestination") != ai_destination
+                or prev_cache.get("inProgressKeys")
+            ):
                 base_payload["inProgressKeys"] = []
                 base_payload["items"] = items
                 atomic_write_json(args.cache, base_payload)
@@ -1666,8 +1719,8 @@ def main() -> int:
 
         try:
             agent_map: dict[str, dict[str, Any]] = {}
-            if use_agent:
-                agent_map = invoke_tool_free_ai_batch(batch, origin_info, travel_cfg, lang_code)
+            if ai_cfg is not None:
+                agent_map = invoke_tool_free_ai_batch(batch, origin_info, travel_cfg, ai_cfg, lang_code)
 
             origin_tuple = (origin_info["lat"], origin_info["lon"])
 
@@ -1703,6 +1756,7 @@ def main() -> int:
                         "routeSummary": "",
                         "note": "",
                         "source": "agent" if ag else "local",
+                        "aiDestination": ai_destination if ag else "",
                         "updatedAt": now_iso,
                     }
                     continue
@@ -1805,6 +1859,7 @@ def main() -> int:
                     "routeSummary": route_summary,
                     "note": note,
                     "source": source,
+                    "aiDestination": ai_destination if ag else "",
                     "updatedAt": now_iso,
                 }
 

@@ -24,5 +24,6 @@
   "travel.reminderOn": "%1 の出発リマインダー設定済み（クリックで解除）",
   "travel.reminderScheduled": "当日に %1 の出発リマインダーを自動設定（クリックで解除）",
   "travel.reminderOff": "出発リマインダー停止中（クリックで %1 を有効化）",
-  "travel.openMapHint": "Google マップで開く ↗"
+  "travel.openMapHint": "Google マップで開く ↗",
+  "travel.aiDestination": "AI 補助送信先: %1"
 }

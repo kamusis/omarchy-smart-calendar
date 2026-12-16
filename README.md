@@ -22,6 +22,10 @@ A drop-in replacement for Omarchy's built-in clock & calendar panel (`omarchy.cl
 - **Automatic Native Omarchy Departure Reminders**:
   - Automatically arms native `systemd-run --user` timers (compatible with `omarchy-reminder` and the top bar `omarchy.indicators` bell) **on the day of the event** so your reminder bell stays clean until the day you actually need to leave.
   - Future days show a subtle scheduled bell (`󰂜`) inside the calendar card, with a one-click toggle to mute or re-enable per event.
+- **Optional WeCom (`wecom-cli`) → Google Calendar One-Way Sync** *(disabled by default)*:
+  - Opt-in integration for Enterprise WeChat (企业微信) users: periodically mirrors upcoming WeCom meetings and calendar schedules one-way into Google Calendar with full idempotency (creates new items, patches modified items in place via private `extendedProperties`, and deletes managed items removed in WeCom within the sync window).
+  - Never touches your manually created Google Calendar events (and automatically skips creating duplicates when a similar manual event already exists at the same time).
+  - Silently skips with zero UI errors when `wecom-cli` is not installed, not authorized, or Google OAuth has not been configured.
 
 ## Installation
 
@@ -64,6 +68,19 @@ Copy [`calendar.example.json`](calendar.example.json) to `~/.config/omarchy/cale
     "reminderSameDayOnly": true,
     "googleMapsApiKey": ""
   },
+  "wecomSync": {
+    "enabled": false,
+    "syncIntervalMinutes": 30,
+    "lookaheadDays": 14,
+    "googleCalendarId": "primary",
+    "googleOAuthClientFile": "~/.config/omarchy/google-oauth-client.json",
+    "googleTokenFile": "~/.config/omarchy/wecom-gcal-token.json",
+    "includeMeetingRoomsInLocation": false,
+    "titlePrefix": "",
+    "syncMeetings": true,
+    "syncSchedules": true,
+    "skipExistingSimilarEvents": true
+  },
   "calendars": [
     {
       "name": "Google",
@@ -87,6 +104,25 @@ To upgrade from free OSRM routing to Google's traffic-aware predictions:
 2. Create an API key restricted exclusively to `routes.googleapis.com`.
 3. Add it to `travel.googleMapsApiKey` in `~/.config/omarchy/calendar.json` (or set `GOOGLE_MAPS_API_KEY` in your environment).
 
+### Optional: WeCom (`wecom-cli`) → Google Calendar Sync
+
+Disabled by default (`wecomSync.enabled: false`). To enable periodic one-way mirroring from Enterprise WeChat (`wecom-cli`) into your Google Calendar:
+
+1. Install and authorize [`wecom-cli`](https://developer.work.weixin.qq.com/) (`wecom-cli auth show --status` should report `authorized`).
+2. In Google Cloud Console, enable **Google Calendar API**, create a **Desktop App** OAuth 2.0 Client, and save the downloaded JSON to `~/.config/omarchy/google-oauth-client.json` (`chmod 600`).
+3. Run the built-in browser OAuth flow once (uses least-privilege `calendar.events` scope and stores the token in `~/.config/omarchy/wecom-gcal-token.json` with mode `0600`):
+   ```bash
+   python3 ~/.config/omarchy/plugins/io.github.kamusis.smart-calendar/sync_wecom.py --auth
+   ```
+4. Preview the diff with `--dry-run`, then set `"wecomSync": { "enabled": true }` in `~/.config/omarchy/calendar.json`:
+   ```bash
+   python3 ~/.config/omarchy/plugins/io.github.kamusis.smart-calendar/sync_wecom.py --status
+   python3 ~/.config/omarchy/plugins/io.github.kamusis.smart-calendar/sync_wecom.py --dry-run
+   ```
+   - `lookaheadDays` is clamped to `1–28` days (staying safely within WeCom's 30-day calendar query limit).
+   - Events are created with `sendUpdates=none` and no guest email addresses (attendees and meeting rooms are written into the description), so coworkers are never emailed and remote office rooms will not trigger home driving-route lookups.
+   - If `wecom-cli` is uninstalled, logged out, or returns an API error, the sync aborts/skips silently without deleting anything or showing errors in the panel.
+
 ## Dependencies
 
 - **Required**:
@@ -96,6 +132,7 @@ To upgrade from free OSRM routing to Google's traffic-aware predictions:
   - `python-cairo` (`pycairo`) — for rendering local route map thumbnails
   - Tool-free AI backend (only used if you explicitly opt in via `travel.aiEnrichment.enabled: true` and choose a `provider`): `"http"` (OpenAI-compatible HTTPS/loopback `endpoint` + `model`), `"pi"` (`--no-tools --no-extensions --no-mcp --no-skills --no-context-files --no-prompt-templates --no-session`), or `"claude"` (`--tools "" --strict-mcp-config --setting-sources "" --no-session-persistence`). CLI prompts are passed over `stdin` rather than process arguments.
   - `systemd-run` / `omarchy-reminder` — for automatic departure reminder timers
+  - `wecom-cli` — only if you opt in to `wecomSync.enabled: true` (silently skipped if absent or unauthorized)
 
 ## Network, Background Tasks & Privacy Disclosure
 
@@ -105,6 +142,7 @@ To upgrade from free OSRM routing to Google's traffic-aware predictions:
   - Routing: `router.project-osrm.org` (default) or `routes.googleapis.com` (only if you supply `googleMapsApiKey`).
   - Map tiles (only when `renderMap` is `true` and `pycairo` is installed): `cyberjapandata.gsi.go.jp` (Japan) or `tile.openstreetmap.org` (worldwide), cached locally under `~/.cache/omarchy/travel-tiles/`.
   - Origin fallback (only if `origin` and Omarchy Weather location are both unset): `geo.omarchy.org`.
+  - WeCom one-way sync (OFF by default; only when `wecomSync.enabled` is `true` and both `wecom-cli` and Google OAuth are authorized): local `wecom-cli` subprocess (`calendar schedules list`, `meeting list`, `meeting get`) and Google Calendar REST API v3 (`accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com/calendar/v3`, scope `calendar.events`, `sendUpdates=none`).
 - **Opt-In Tool-Free AI Enrichment (OFF by default)**:
   - AI enrichment is **disabled by default** (`travel.aiEnrichment.enabled` defaults to `false`, and `provider` defaults to `""`). Legacy `travel.useAgent` and implicit `agentRunner: "auto"` keys from earlier example configs are **ignored** — existing installations must explicitly renew consent using `travel.aiEnrichment` and pick a concrete `provider` before any calendar data is sent to an AI backend.
   - **Selected destination disclosure**: You explicitly choose the destination via `travel.aiEnrichment.provider` (there is no automatic CLI probing):
@@ -132,10 +170,12 @@ rm -rf ~/.cache/omarchy/calendar-events.json \
        ~/.cache/omarchy/calendar-travel.json \
        ~/.cache/omarchy/calendar-travel.lock \
        ~/.cache/omarchy/calendar-reminder-prefs.json \
+       ~/.cache/omarchy/calendar-wecom-sync.json \
+       ~/.cache/omarchy/calendar-wecom-sync.lock \
        ~/.cache/omarchy/travel-maps \
        ~/.cache/omarchy/travel-tiles
-# Optional: remove your calendar configuration
-# rm -f ~/.config/omarchy/calendar.json
+# Optional: remove your calendar configuration and OAuth tokens
+# rm -f ~/.config/omarchy/calendar.json ~/.config/omarchy/wecom-gcal-token.json
 ```
 
 ## License

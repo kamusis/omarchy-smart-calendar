@@ -50,6 +50,7 @@ Panel {
   readonly property string travelCachePath: Quickshell.env("HOME") + "/.cache/omarchy/calendar-travel.json"
   readonly property string fetchScriptPath: Qt.resolvedUrl("fetch_events.py").toString().replace(/^file:\/\//, "")
   readonly property string enrichScriptPath: Qt.resolvedUrl("enrich_travel.py").toString().replace(/^file:\/\//, "")
+  readonly property string syncWecomScriptPath: Qt.resolvedUrl("sync_wecom.py").toString().replace(/^file:\/\//, "")
 
   property var eventsByDate: ({})
   property var travelByKey: ({})
@@ -59,6 +60,8 @@ Panel {
   property string agendaError: ""
   property int calendarCount: 0
   property int refreshMinutes: 15
+  property bool wecomSyncEnabled: false
+  property bool skipNextWecomSync: false
   property bool agendaFetching: false
   property double lastSyncMs: 0
   readonly property var selectedEvents: eventsForDate(selectedKey)
@@ -203,6 +206,7 @@ Panel {
       root.agendaStatus = String(data.status || "ok")
       root.agendaError = String(data.error || "")
       root.calendarCount = Number(data.calendarCount || 0)
+      root.wecomSyncEnabled = Boolean(data.wecomSyncEnabled)
       var mins = Number(data.refreshMinutes)
       root.refreshMinutes = isFinite(mins) && mins >= 0 ? mins : 15
       if (data.eventsByDate && typeof data.eventsByDate === "object") {
@@ -324,6 +328,16 @@ Panel {
     if (fetchProc.running) return
     root.agendaFetching = true
     fetchProc.running = true
+  }
+
+  function maybeSyncWecom() {
+    if (!root.wecomSyncEnabled) return
+    if (root.skipNextWecomSync) {
+      root.skipNextWecomSync = false
+      return
+    }
+    if (wecomSyncProc.running) return
+    wecomSyncProc.running = true
   }
 
   function openCalendarConfig() {
@@ -498,6 +512,7 @@ Panel {
         var raw = String(text || "").trim()
         if (raw) {
           root.applyCalendarPayload(raw)
+          root.maybeSyncWecom()
         } else {
           root.agendaStatus = "error"
           root.agendaError = "Empty response"
@@ -513,12 +528,35 @@ Panel {
     }
   }
 
-  // Periodic background refresh runs only when at least one calendar is configured.
+  // Optional one-way WeCom -> Google Calendar sync (disabled by default;
+  // silently skips when wecom-cli is missing or unauthorized).
+  Process {
+    id: wecomSyncProc
+    command: ["python3", root.syncWecomScriptPath]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var raw = String(text || "").trim()
+        if (!raw) return
+        try {
+          var data = JSON.parse(raw)
+          if (data && Number(data.changed || 0) > 0) {
+            root.skipNextWecomSync = true
+            Qt.callLater(root.syncCalendar)
+          }
+        } catch (e) {
+          // Silent skip on any unexpected output
+        }
+      }
+    }
+  }
+
+  // Periodic background refresh runs when at least one calendar or WeCom sync is configured.
   Timer {
     id: syncTimer
     interval: Math.max(60000, root.refreshMinutes * 60000)
     repeat: true
-    running: root.calendarCount > 0 && root.refreshMinutes > 0
+    running: (root.calendarCount > 0 || root.wecomSyncEnabled) && root.refreshMinutes > 0
     onTriggered: root.syncCalendar()
   }
 

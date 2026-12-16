@@ -19,6 +19,19 @@
     "reminderSameDayOnly": true,
     "googleMapsApiKey": ""
   },
+  "wecomSync": {
+    "enabled": false,
+    "syncIntervalMinutes": 30,
+    "lookaheadDays": 14,
+    "googleCalendarId": "primary",
+    "googleOAuthClientFile": "~/.config/omarchy/google-oauth-client.json",
+    "googleTokenFile": "~/.config/omarchy/wecom-gcal-token.json",
+    "includeMeetingRoomsInLocation": false,
+    "titlePrefix": "",
+    "syncMeetings": true,
+    "syncSchedules": true,
+    "skipExistingSimilarEvents": true
+  },
   "calendars": [
     {
       "name": "Google",

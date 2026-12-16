@@ -781,9 +781,9 @@ def trigger_travel_enrichment(config_path: Path) -> None:
         pass
 
 
-def load_config(path: Path) -> tuple[list[dict], int]:
+def load_config(path: Path) -> tuple[list[dict], int, bool]:
     if not path.exists():
-        return [], 15
+        return [], 15, False
     with path.open("r", encoding="utf-8") as fh:
         data = json.load(fh)
     refresh = data.get("refreshMinutes", 15)
@@ -791,6 +791,9 @@ def load_config(path: Path) -> tuple[list[dict], int]:
         refresh = max(0, min(1440, int(refresh)))
     except (TypeError, ValueError):
         refresh = 15
+
+    wecom_cfg = data.get("wecomSync") if isinstance(data, dict) else None
+    wecom_enabled = bool(isinstance(wecom_cfg, dict) and wecom_cfg.get("enabled") is True)
 
     calendars: list[dict] = []
     raw_cals = data.get("calendars", [])
@@ -803,7 +806,7 @@ def load_config(path: Path) -> tuple[list[dict], int]:
                 continue
             name = clean_text(str(entry.get("name", "Calendar")), MAX_CALENDAR_NAME_LEN)
             calendars.append({"name": name or "Calendar", "url": url})
-    return calendars, refresh
+    return calendars, refresh, wecom_enabled
 
 
 def main() -> int:
@@ -844,7 +847,7 @@ def main() -> int:
         return 0
 
     try:
-        calendars, refresh_minutes = load_config(args.config)
+        calendars, refresh_minutes, wecom_sync_enabled = load_config(args.config)
     except (OSError, json.JSONDecodeError) as exc:
         payload = {
             "status": "error",
@@ -852,6 +855,7 @@ def main() -> int:
             "updatedAt": now_iso,
             "refreshMinutes": 15,
             "calendarCount": 0,
+            "wecomSyncEnabled": False,
             "eventsByDate": {},
         }
         print(json.dumps(payload, ensure_ascii=False))
@@ -864,6 +868,7 @@ def main() -> int:
             "updatedAt": now_iso,
             "refreshMinutes": refresh_minutes,
             "calendarCount": 0,
+            "wecomSyncEnabled": wecom_sync_enabled,
             "eventsByDate": {},
         }
         if not args.no_cache:
@@ -888,6 +893,7 @@ def main() -> int:
             "updatedAt": now_iso,
             "refreshMinutes": refresh_minutes,
             "calendarCount": len(calendars),
+            "wecomSyncEnabled": wecom_sync_enabled,
             "eventsByDate": {},
         }
     else:
@@ -897,6 +903,7 @@ def main() -> int:
             "updatedAt": now_iso,
             "refreshMinutes": refresh_minutes,
             "calendarCount": len(calendars),
+            "wecomSyncEnabled": wecom_sync_enabled,
             "eventsByDate": group_events(all_occs),
         }
 

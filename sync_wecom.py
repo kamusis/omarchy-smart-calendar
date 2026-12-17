@@ -49,6 +49,7 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_CALENDAR_API = "https://www.googleapis.com/calendar/v3"
 GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+ALLOWED_GOOGLE_HOSTS = {"oauth2.googleapis.com", "www.googleapis.com"}
 
 MANAGED_PROP_FLAG = "omarchyWecomSync"
 MANAGED_PROP_KEY = "wecomKey"
@@ -105,10 +106,16 @@ def clean_text(raw: Any, max_len: int, keep_newlines: bool = False) -> str:
 
 
 def atomic_write_json(path: Path, payload: dict[str, Any], mode: int = 0o600) -> None:
+    if path.is_symlink():
+        raise OSError(f"Refusing to write through symlink: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    tmp = path.with_suffix(path.suffix + f".tmp.{secrets.token_hex(6)}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(tmp, flags, mode)
     try:
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, ensure_ascii=False, indent=2)
         os.replace(tmp, path)
@@ -158,7 +165,9 @@ def load_wecom_config(config_path: Path) -> dict[str, Any]:
     except (TypeError, ValueError):
         cfg["lookaheadDays"] = 14
     cal_id = str(raw.get("googleCalendarId", "primary")).strip()
-    cfg["googleCalendarId"] = cal_id or "primary"
+    if not cal_id or re.search(r"[\x00-\x20/\\]", cal_id) or ".." in cal_id:
+        cal_id = "primary"
+    cfg["googleCalendarId"] = cal_id
     cfg["googleOAuthClientFile"] = str(raw.get("googleOAuthClientFile", "")).strip()
     cfg["googleTokenFile"] = str(raw.get("googleTokenFile", "")).strip()
     cfg["wecomBin"] = str(raw.get("wecomBin", "")).strip()
@@ -171,10 +180,37 @@ def load_wecom_config(config_path: Path) -> dict[str, Any]:
     return cfg
 
 
+def _is_safe_wecom_executable(path_str: str) -> str | None:
+    if not path_str:
+        return None
+    raw_path = Path(os.path.expanduser(path_str))
+    if not raw_path.is_absolute():
+        return None
+    try:
+        resolved = raw_path.resolve(strict=True)
+    except OSError:
+        return None
+    if resolved.name not in ("wecom-cli",):
+        return None
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        return None
+    try:
+        st = resolved.stat()
+    except OSError:
+        return None
+    # Refuse group- or world-writable binaries
+    if (st.st_mode & 0o022) != 0:
+        return None
+    return str(resolved)
+
+
 def resolve_wecom_binary(configured: str = "") -> str | None:
     candidates: list[str] = []
     if configured:
-        candidates.append(os.path.expanduser(configured))
+        safe_cfg = _is_safe_wecom_executable(configured)
+        if safe_cfg:
+            return safe_cfg
+        return None
     found = shutil.which("wecom-cli")
     if found:
         candidates.append(found)
@@ -186,11 +222,9 @@ def resolve_wecom_binary(configured: str = "") -> str | None:
         ]
     )
     for cand in candidates:
-        if not cand:
-            continue
-        p = Path(cand)
-        if p.is_file() and os.access(p, os.X_OK):
-            return str(p)
+        safe = _is_safe_wecom_executable(cand)
+        if safe:
+            return safe
     return None
 
 
@@ -863,8 +897,9 @@ def _http_json(
     timeout: int = HTTP_TIMEOUT_SECONDS,
 ) -> tuple[int, dict[str, Any]]:
     parsed = urllib.parse.urlparse((url or "").strip())
-    if parsed.scheme.lower() != "https" or not parsed.hostname:
-        raise SyncAbortError("Only https:// Google API requests are permitted")
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() != "https" or host not in ALLOWED_GOOGLE_HOSTS:
+        raise SyncAbortError("Blocked non-allowlisted Google API destination")
     req_headers = {"User-Agent": USER_AGENT}
     if headers:
         req_headers.update(headers)
@@ -880,14 +915,21 @@ def _http_json(
                 return status, {}
             return status, json.loads(raw.decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as exc:
-        err_body = ""
+        err_tag = ""
         try:
-            err_body = exc.read(4096).decode("utf-8", errors="replace")
+            err_raw = exc.read(4096).decode("utf-8", errors="replace")
+            err_obj = json.loads(err_raw)
+            if isinstance(err_obj, dict):
+                if isinstance(err_obj.get("error"), dict):
+                    err_tag = str(err_obj["error"].get("status") or "")[:40]
+                elif isinstance(err_obj.get("error"), str):
+                    err_tag = err_obj["error"][:40]
         except Exception:
             pass
-        raise SyncAbortError(f"Google API HTTP {exc.code}: {err_body[:240]}") from exc
+        suffix = f" ({err_tag})" if err_tag else ""
+        raise SyncAbortError(f"Google API HTTP {exc.code}{suffix}") from exc
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-        raise SyncAbortError(f"Google API request failed: {exc}") from exc
+        raise SyncAbortError(f"Google API request failed: {type(exc).__name__}") from exc
 
 
 def load_oauth_client(client_path: Path) -> tuple[str, str]:
@@ -937,10 +979,17 @@ class GoogleCalendarClient:
         if not refresh_token:
             raise SyncAbortError("Google OAuth token expired and has no refresh_token")
 
-        client_id = str(self._token_data.get("client_id") or "").strip()
-        client_secret = str(self._token_data.get("client_secret") or "").strip()
-        if (not client_id) and self.client_path and self.client_path.exists():
-            client_id, client_secret = load_oauth_client(self.client_path)
+        client_id = ""
+        client_secret = ""
+        if self.client_path and self.client_path.exists():
+            try:
+                client_id, client_secret = load_oauth_client(self.client_path)
+            except (OSError, ValueError):
+                pass
+        if not client_id:
+            client_id = str(self._token_data.get("client_id") or "").strip()
+        if not client_secret:
+            client_secret = str(self._token_data.get("client_secret") or "").strip()
         if not client_id:
             raise SyncAbortError("Missing OAuth client_id for token refresh")
 
@@ -964,9 +1013,8 @@ class GoogleCalendarClient:
         expires_in = int(resp.get("expires_in") or 3600)
         self._token_data["access_token"] = new_access
         self._token_data["expires_at"] = now + expires_in
-        self._token_data["client_id"] = client_id
-        if client_secret:
-            self._token_data["client_secret"] = client_secret
+        self._token_data.pop("client_secret", None)
+        self._token_data.pop("client_id", None)
         if resp.get("refresh_token"):
             self._token_data["refresh_token"] = str(resp["refresh_token"])
         try:
@@ -1071,7 +1119,7 @@ def run_interactive_google_auth(client_path: Path, token_path: Path) -> int:
                 return
             qs = urllib.parse.parse_qs(parsed.query)
             got_state = (qs.get("state") or [""])[0]
-            if got_state != state:
+            if not secrets.compare_digest(got_state, state):
                 result["error"] = "OAuth state mismatch"
                 msg = "Authentication failed: state mismatch."
                 self.send_response(400)
@@ -1171,8 +1219,6 @@ def run_interactive_google_auth(client_path: Path, token_path: Path) -> int:
         return 1
 
     token_payload = {
-        "client_id": client_id,
-        "client_secret": client_secret,
         "access_token": access_token,
         "refresh_token": refresh_token,
         "scope": token_resp.get("scope", GOOGLE_CALENDAR_SCOPE),
@@ -1308,12 +1354,11 @@ def sync_once(
                 window_end=window_end,
                 cfg=cfg,
             )
-        except SyncAbortError as exc:
+        except SyncAbortError:
             # Never mutate or delete anything if either upstream read failed
             out = {
                 "status": "skipped",
                 "reason": "upstream_error",
-                "detail": clean_text(str(exc), 180),
                 "changed": 0,
                 "lastRunEpoch": now_ts,
                 "updatedAt": now_iso,

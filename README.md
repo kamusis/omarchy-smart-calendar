@@ -86,6 +86,7 @@ Copy [`calendar.example.json`](calendar.example.json) to `~/.config/omarchy/cale
     "googleOAuthClientFile": "~/.config/omarchy/google-oauth-client.json",
     "googleTokenFile": "~/.config/omarchy/wecom-gcal-token.json",
     "includeMeetingRoomsInLocation": false,
+    "includeMeetingCode": false,
     "titlePrefix": "",
     "syncMeetings": true,
     "syncSchedules": true,
@@ -148,12 +149,13 @@ Disabled by default (`wecomSync.enabled: false`). To enable periodic one-way mir
 ## Network, Background Tasks & Privacy Disclosure
 
 - **External HTTPS endpoints contacted (only when configured/enabled)**:
-  - Your configured HTTPS `.ics` calendar URLs (`fetch_events.py`, periodic refresh every `refreshMinutes`, disable by setting `"refreshMinutes": 0`).
+  - Your configured HTTPS `.ics` calendar URLs (`fetch_events.py`, periodic refresh every `refreshMinutes`, disable by setting `"refreshMinutes": 0`; HTTPS-only redirect guard). Local ICS parsing also scans `DESCRIPTION` and `X-GOOGLE-CONFERENCE` solely to extract allowlisted online meeting links or 9–11 digit Tencent/WeCom meeting codes (`wemeet://page/inmeeting?meeting_code=<digits>`); full event descriptions are never stored in cache and never sent to any AI provider.
   - Geocoding: `msearch.gsi.go.jp` (Japan addresses) and `nominatim.openstreetmap.org`.
-  - Routing: `router.project-osrm.org` (default) or `routes.googleapis.com` (only if you supply `googleMapsApiKey`).
+  - Routing: `router.project-osrm.org` (default) or `routes.googleapis.com` (only if you supply `googleMapsApiKey`, HTTP redirects disabled).
   - Map tiles (only when `renderMap` is `true` and `pycairo` is installed): `cyberjapandata.gsi.go.jp` (Japan) or `tile.openstreetmap.org` (worldwide), cached locally under `~/.cache/omarchy/travel-tiles/`.
   - Origin fallback (only if `origin` and Omarchy Weather location are both unset): `geo.omarchy.org`.
-  - WeCom one-way sync (OFF by default; only when `wecomSync.enabled` is `true` and both `wecom-cli` and Google OAuth are authorized): local `wecom-cli` subprocess (`calendar schedules list`, `meeting list`, `meeting get`) and Google Calendar REST API v3 (`accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com/calendar/v3`, scope `calendar.events`, `sendUpdates=none`).
+  - WeCom one-way sync (OFF by default; only when `wecomSync.enabled` is `true` and both `wecom-cli` and Google OAuth are authorized): validates that `wecom-cli` resolves to a non-group/world-writable `wecom-cli` binary, runs read-only `calendar schedules list` / `meeting list` / `meeting get`, and syncs `subject`, start/end times, `meeting_room`, `creator_name`, `attendees[].name`, and cleaned `description` (join codes stripped unless you explicitly opt in via `includeMeetingCode: true`) to Google Calendar API v3 (`accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com/calendar/v3`, strict host allowlist, HTTP redirects disabled, scope `calendar.events`, `sendUpdates=none`).
+- **External protocol launch**: Clicking an event action opens either a validated `https://` URL or, for events containing a 9–11 digit Tencent/WeCom meeting code, a strictly allowlisted `wemeet://page/inmeeting?meeting_code=<digits>` URI via `xdg-open`.
 - **Opt-In Tool-Free AI Enrichment (OFF by default)**:
   - AI enrichment is **disabled by default** (`travel.aiEnrichment.enabled` defaults to `false`, and `provider` defaults to `""`). Legacy `travel.useAgent` and implicit `agentRunner: "auto"` keys from earlier example configs are **ignored** — existing installations must explicitly renew consent using `travel.aiEnrichment` and pick a concrete `provider` before any calendar data is sent to an AI backend.
   - **Selected destination disclosure**: You explicitly choose the destination via `travel.aiEnrichment.provider` (there is no automatic CLI probing):
@@ -163,8 +165,8 @@ Disabled by default (`wecomSync.enabled: false`). To enable periodic one-way mir
     - The active destination is also recorded as `aiDestination` in `~/.cache/omarchy/calendar-travel.json` and displayed in the event's travel tooltip whenever AI enrichment was used.
   - **Data disclosed when opted in**: For upcoming events within `lookaheadDays` (excluding past events and online meeting URLs), the batch sends `date`, `time`, `allDay`, `title`, `location`, and your configured `origin` (address string + coordinates) to your selected destination.
   - **Tool-free & stdin-only execution boundary**: Every supported AI path is strictly tool-free (pure HTTP Chat Completions without tools/functions, `pi` with all tools/extensions/MCP/skills/context files disabled, or `claude` with `--tools "" --strict-mcp-config --setting-sources ""`), executed in an empty temporary working directory. For CLI runners (`pi` and `claude`), private prompt data (event titles, locations, and user origin) is passed exclusively via standard input (`stdin`), never in process arguments (`argv`). Runners without a hard tool-free switch are intentionally unsupported.
-- **Reminders**: When `travel.autoReminder` is `true`, user-scoped `systemd-run --user` timers (`omarchy-reminder-0m-cal-*`) are managed in `$XDG_RUNTIME_DIR/omarchy-reminders`. Set `"autoReminder": false` to disable.
-- **Local storage**: Secrets stay only in your `~/.config/omarchy/calendar.json` (mode `0600`); caches live under `~/.cache/omarchy/` (mode `0600`).
+- **Reminders**: When `travel.autoReminder` is `true`, user-scoped `systemd-run --user` timers (`omarchy-reminder-0m-cal-*`) are managed in `$XDG_RUNTIME_DIR/omarchy-reminders` for both physical departure times and online meetings (`travel.meetingReminderMinutes`, default `10`, set `0` to disable). Reminder text is read from `0600` runtime files rather than passed in process arguments. Set `"autoReminder": false` to disable.
+- **Local storage**: Secrets stay only in your `~/.config/omarchy/calendar.json` (mode `0600`) and optional OAuth files (`google-oauth-client.json`, `wecom-gcal-token.json` — token file stores OAuth tokens only without duplicating `client_secret`, written atomically with `O_EXCL|O_NOFOLLOW` and mode `0600`); UI preferences (`hiddenCalendars`, bar pill, lookahead, route maps toggle) are stored in Omarchy `shell.json`; caches live under `~/.cache/omarchy/` (mode `0600`).
 
 ## Removal
 

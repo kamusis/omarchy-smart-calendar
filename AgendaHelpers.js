@@ -339,7 +339,7 @@ function computeBarPill(eventsByDate, travelByKey, todayKey, nowMs, hiddenList, 
 
 function isSafeMeetingOrWebUrl(url) {
   var clean = String(url || "").trim()
-  return /^https:\/\/[^\s]+$/.test(clean)
+  return /^https:\/\/[^\s<>"'`\\]+$/.test(clean)
     || /^wemeet:\/\/page\/inmeeting\?meeting_code=[0-9]{9,11}$/.test(clean)
 }
 

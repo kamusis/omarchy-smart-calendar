@@ -54,6 +54,7 @@ ALLOWED_GOOGLE_HOSTS = {"oauth2.googleapis.com", "www.googleapis.com"}
 MANAGED_PROP_FLAG = "omarchyWecomSync"
 MANAGED_PROP_KEY = "wecomKey"
 MANAGED_PROP_HASH = "wecomHash"
+MANAGED_PROP_SOURCE = "wecomSource"
 
 USER_AGENT = "Omarchy-Smart-Calendar/1.0 (+https://github.com/kamusis/omarchy-smart-calendar)"
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
@@ -334,18 +335,83 @@ def parse_rfc3339(raw: str) -> dt.datetime | None:
         return None
 
 
+def _is_non_bool_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _validate_wecom_list_bucket(
+    data: dict[str, Any],
+    list_key: str,
+    count_key: str,
+    reason_prefix: str,
+    check_count_match: bool = True,
+) -> tuple[list[dict[str, Any]], bool, list[str]]:
+    """Validate a WeCom JSON list field and its companion *_count field.
+
+    wecom-cli omits empty list keys (e.g. created_meetings) only when the
+    companion *_count field is explicitly 0. Missing keys without count == 0,
+    non-list payloads, non-dict entries, or count mismatches mark completeness
+    as False so callers never treat a malformed/truncated response as empty.
+    """
+    reasons: list[str] = []
+    valid_items: list[dict[str, Any]] = []
+    complete = True
+
+    has_count = count_key in data
+    raw_count = data.get(count_key) if has_count else None
+    if has_count and (not _is_non_bool_int(raw_count) or raw_count < 0):
+        complete = False
+        reasons.append(f"{reason_prefix}_invalid_count")
+
+    if list_key in data:
+        raw_list = data.get(list_key)
+        if not isinstance(raw_list, list):
+            complete = False
+            reasons.append(f"{reason_prefix}_malformed_list")
+        else:
+            for item in raw_list:
+                if isinstance(item, dict):
+                    valid_items.append(item)
+                else:
+                    complete = False
+                    if f"{reason_prefix}_malformed_item" not in reasons:
+                        reasons.append(f"{reason_prefix}_malformed_item")
+            if (
+                check_count_match
+                and has_count
+                and _is_non_bool_int(raw_count)
+                and len(valid_items) < raw_count
+            ):
+                complete = False
+                reasons.append(f"{reason_prefix}_count_mismatch")
+    else:
+        if not (has_count and _is_non_bool_int(raw_count) and raw_count == 0):
+            complete = False
+            reasons.append(f"{reason_prefix}_missing_list")
+
+    return valid_items, complete, reasons
+
+
 def fetch_wecom_events(
     wecom_bin: str,
     window_start: dt.datetime,
     window_end: dt.datetime,
     sync_schedules: bool = True,
     sync_meetings: bool = True,
-) -> list[dict[str, Any]]:
-    """Fetch, merge, deduplicate, and normalize WeCom schedules + meetings."""
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Fetch, merge, deduplicate, and normalize WeCom schedules + meetings.
+
+    Returns ``(normalized_events, completeness)`` where ``completeness``
+    records whether each enabled WeCom source returned a complete,
+    well-formed listing (required before allowing deletions).
+    """
     begin_str = window_start.astimezone(SHANGHAI_TZ).strftime("%Y-%m-%d %H:%M:%S")
     end_str = window_end.astimezone(SHANGHAI_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
+    incomplete_reasons: list[str] = []
+
     schedules: list[dict[str, Any]] = []
+    schedules_complete = False
     if sync_schedules:
         payload = json.dumps({"begin_time": begin_str, "end_time": end_str}, ensure_ascii=False)
         code, stdout, stderr = run_wecom_cmd(
@@ -354,14 +420,23 @@ def fetch_wecom_events(
         if code != 0:
             raise SyncAbortError(f"wecom-cli calendar schedules list failed (rc={code}): {stderr[:160]}")
         data = parse_wecom_json_output(stdout, "calendar schedules list")
-        raw_list = data.get("schedule_list") or []
-        if isinstance(raw_list, list):
-            schedules = [item for item in raw_list if isinstance(item, dict)]
+        schedules, sched_ok, sched_reasons = _validate_wecom_list_bucket(
+            data, "schedule_list", "schedule_list_count", "schedules"
+        )
+        incomplete_reasons.extend(sched_reasons)
+        if data.get("has_more"):
+            sched_ok = False
+            incomplete_reasons.append("schedules_truncated_has_more")
+        schedules_complete = sched_ok
 
     meetings: list[dict[str, Any]] = []
+    meetings_complete = False
     if sync_meetings:
         cursor = ""
-        for _ in range(MAX_MEETING_PAGES):
+        seen_cursors: set[str] = set()
+        pages_ok = True
+        reached_end = False
+        for page_index in range(MAX_MEETING_PAGES):
             req_obj: dict[str, Any] = {
                 "begin_time": begin_str,
                 "end_time": end_str,
@@ -374,18 +449,62 @@ def fetch_wecom_events(
             if code != 0:
                 raise SyncAbortError(f"wecom-cli meeting list failed (rc={code}): {stderr[:160]}")
             data = parse_wecom_json_output(stdout, "meeting list")
-            for bucket_name in ("created_meetings", "attended_meetings"):
-                bucket = data.get(bucket_name) or []
-                if isinstance(bucket, list):
-                    for m in bucket:
-                        if isinstance(m, dict):
-                            meetings.append(m)
-            if not data.get("has_more"):
+
+            raw_has_more = data.get("has_more")
+            single_page_complete = page_index == 0 and raw_has_more is False
+            for bucket_name, count_name in (
+                ("created_meetings", "created_meetings_count"),
+                ("attended_meetings", "attended_meetings_count"),
+            ):
+                bucket_items, bucket_ok, bucket_reasons = _validate_wecom_list_bucket(
+                    data,
+                    bucket_name,
+                    count_name,
+                    f"meetings_{bucket_name}",
+                    check_count_match=single_page_complete,
+                )
+                meetings.extend(bucket_items)
+                if not bucket_ok:
+                    pages_ok = False
+                    for r in bucket_reasons:
+                        if r not in incomplete_reasons:
+                            incomplete_reasons.append(r)
+
+            if not isinstance(raw_has_more, bool):
+                pages_ok = False
+                incomplete_reasons.append("meetings_invalid_has_more")
                 break
-            next_cursor = str(data.get("next_cursor") or "").strip()
-            if not next_cursor or next_cursor == cursor:
+            if not raw_has_more:
+                reached_end = True
                 break
+
+            raw_next = data.get("next_cursor")
+            next_cursor = raw_next.strip() if isinstance(raw_next, str) else ""
+            if not next_cursor:
+                pages_ok = False
+                incomplete_reasons.append("meetings_invalid_next_cursor")
+                break
+            if next_cursor == cursor or next_cursor in seen_cursors:
+                pages_ok = False
+                incomplete_reasons.append("meetings_cyclic_next_cursor")
+                break
+            if cursor:
+                seen_cursors.add(cursor)
             cursor = next_cursor
+
+        if not reached_end and pages_ok:
+            pages_ok = False
+            incomplete_reasons.append("meetings_pagination_limit_reached")
+        meetings_complete = pages_ok and reached_end
+
+    completeness: dict[str, Any] = {
+        "sync_schedules": bool(sync_schedules),
+        "sync_meetings": bool(sync_meetings),
+        "schedules_complete": schedules_complete,
+        "meetings_complete": meetings_complete,
+        "complete": (not sync_schedules or schedules_complete) and (not sync_meetings or meetings_complete),
+        "reasons": incomplete_reasons,
+    }
 
     normalized: list[dict[str, Any]] = []
     seen_meeting_slots: set[tuple[str, str]] = set()
@@ -587,7 +706,7 @@ def fetch_wecom_events(
         used_keys.add(key)
         ev["wecom_key"] = key
 
-    return normalized
+    return normalized, completeness
 
 
 def format_repeat_hint(repeat_rule: dict[str, Any]) -> str:
@@ -698,6 +817,7 @@ def build_google_event_body(ev: dict[str, Any], cfg: dict[str, Any]) -> tuple[di
                 MANAGED_PROP_FLAG: "1",
                 MANAGED_PROP_KEY: ev["wecom_key"],
                 MANAGED_PROP_HASH: content_hash,
+                MANAGED_PROP_SOURCE: str(ev.get("source") or "schedule"),
             }
         },
     }
@@ -766,12 +886,55 @@ def find_similar_manual_event(
     return None
 
 
+def _source_complete_for_managed_event(
+    key: str,
+    priv: dict[str, Any] | None,
+    completeness: dict[str, Any] | None,
+) -> bool:
+    """Return True only when every WeCom source that could own ``key`` was completely fetched.
+
+    Fail closed when ``completeness`` is missing or uncertain:
+    - ``sched:*`` keys come exclusively from ``calendar schedules list``, so they
+      require ``schedules_complete``.
+    - ``mtg:*`` and ``ev:*`` keys can be produced by either schedules (schedules
+      carrying a ``meeting_id``) or ``meeting list``; therefore every enabled
+      source must be validated complete (and at least one source must be complete).
+    - Events tagged with ``wecomSource`` belonging to a disabled source are never
+      deleted.
+    """
+    if not isinstance(completeness, dict):
+        return False
+    sync_schedules = bool(completeness.get("sync_schedules"))
+    sync_meetings = bool(completeness.get("sync_meetings"))
+    schedules_ok = bool(completeness.get("schedules_complete"))
+    meetings_ok = bool(completeness.get("meetings_complete"))
+
+    source_tag = str((priv or {}).get(MANAGED_PROP_SOURCE) or "").strip().lower()
+    if source_tag == "schedule" and not sync_schedules:
+        return False
+    if source_tag == "meeting" and not sync_meetings:
+        return False
+
+    if key.startswith("sched:"):
+        return sync_schedules and schedules_ok
+
+    # mtg:*, ev:*, or unknown keys can originate from schedules or meetings
+    if not (sync_schedules or sync_meetings):
+        return False
+    if sync_schedules and not schedules_ok:
+        return False
+    if sync_meetings and not meetings_ok:
+        return False
+    return True
+
+
 def compute_sync_plan(
     wecom_events: list[dict[str, Any]],
     gcal_events: list[dict[str, Any]],
     window_start: dt.datetime,
     window_end: dt.datetime,
     cfg: dict[str, Any],
+    completeness: dict[str, Any] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Pure diff engine: returns create/update/delete/skip/unchanged actions."""
     managed_by_key: dict[str, dict[str, Any]] = {}
@@ -810,6 +973,7 @@ def compute_sync_plan(
     to_create: list[dict[str, Any]] = []
     to_update: list[dict[str, Any]] = []
     to_delete: list[dict[str, Any]] = list(duplicate_managed_to_delete)
+    deletions_skipped: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     unchanged: list[dict[str, Any]] = []
 
@@ -848,7 +1012,8 @@ def compute_sync_plan(
                     continue
             to_create.append({"wecom_key": key, "body": body})
 
-    # Delete managed events that disappeared from WeCom (ONLY if strictly inside sync window)
+    # Delete managed events that disappeared from WeCom ONLY if strictly inside
+    # the sync window AND the relevant WeCom source listing was validated complete.
     for key, existing in managed_by_key.items():
         if key in desired_keys:
             continue
@@ -861,20 +1026,35 @@ def compute_sync_plan(
         if ex_start_utc > window_end.astimezone(dt.timezone.utc):
             continue
         ev_id = str(existing.get("id") or "").strip()
-        if ev_id:
-            to_delete.append(
+        if not ev_id:
+            continue
+        priv = (existing.get("extendedProperties") or {}).get("private")
+        priv_dict = priv if isinstance(priv, dict) else None
+        if not _source_complete_for_managed_event(key, priv_dict, completeness):
+            deletions_skipped.append(
                 {
                     "event_id": ev_id,
                     "wecom_key": key,
                     "summary": str(existing.get("summary") or ""),
-                    "reason": "removed_in_wecom",
+                    "reason": "incomplete_wecom_source",
                 }
             )
+            continue
+        to_delete.append(
+            {
+                "event_id": ev_id,
+                "wecom_key": key,
+                "summary": str(existing.get("summary") or ""),
+                "reason": "removed_in_wecom",
+                "source_priv": priv_dict,
+            }
+        )
 
     return {
         "create": to_create,
         "update": to_update,
         "delete": to_delete,
+        "deletions_skipped": deletions_skipped,
         "skipped": skipped,
         "unchanged": unchanged,
     }
@@ -1035,6 +1215,8 @@ class GoogleCalendarClient:
         cal_seg = urllib.parse.quote(calendar_id, safe="")
         items: list[dict[str, Any]] = []
         page_token = ""
+        seen_tokens: set[str] = set()
+        reached_end = False
         for _ in range(20):
             params: dict[str, str] = {
                 "timeMin": window_start.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -1047,12 +1229,23 @@ class GoogleCalendarClient:
                 params["pageToken"] = page_token
             url = f"{GOOGLE_CALENDAR_API}/calendars/{cal_seg}/events?{urllib.parse.urlencode(params)}"
             _, resp = _http_json(url, method="GET", headers=self._auth_headers())
-            batch = resp.get("items") or []
-            if isinstance(batch, list):
+            if "items" in resp:
+                batch = resp.get("items")
+                if not isinstance(batch, list):
+                    raise SyncAbortError("Google Calendar events response items is not a list")
                 items.extend(x for x in batch if isinstance(x, dict))
-            page_token = str(resp.get("nextPageToken") or "").strip()
-            if not page_token:
+            raw_next = resp.get("nextPageToken")
+            next_token = raw_next.strip() if isinstance(raw_next, str) else ""
+            if not next_token:
+                reached_end = True
                 break
+            if next_token == page_token or next_token in seen_tokens:
+                raise SyncAbortError("Google Calendar events pagination token repeated")
+            if page_token:
+                seen_tokens.add(page_token)
+            page_token = next_token
+        if not reached_end:
+            raise SyncAbortError("Google Calendar events pagination limit reached")
         return items
 
     def create_event(self, calendar_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -1335,7 +1528,7 @@ def sync_once(
         )
 
         try:
-            wecom_events = fetch_wecom_events(
+            wecom_events, completeness = fetch_wecom_events(
                 wecom_bin,
                 window_start=window_start,
                 window_end=window_end,
@@ -1353,6 +1546,7 @@ def sync_once(
                 window_start=window_start,
                 window_end=window_end,
                 cfg=cfg,
+                completeness=completeness,
             )
         except SyncAbortError:
             # Never mutate or delete anything if either upstream read failed
@@ -1373,9 +1567,12 @@ def sync_once(
                 "windowStart": window_start.isoformat(timespec="seconds"),
                 "windowEnd": window_end.isoformat(timespec="seconds"),
                 "wecomCount": len(wecom_events),
+                "sourceComplete": bool(completeness.get("complete")),
+                "incompleteReasons": list(completeness.get("reasons") or []),
                 "created": len(plan["create"]),
                 "updated": len(plan["update"]),
                 "deleted": len(plan["delete"]),
+                "deletionsSkipped": len(plan.get("deletions_skipped", [])),
                 "skipped": len(plan["skipped"]),
                 "unchanged": len(plan["unchanged"]),
                 "changed": len(plan["create"]) + len(plan["update"]) + len(plan["delete"]),
@@ -1392,6 +1589,10 @@ def sync_once(
                         {"summary": x["summary"], "reason": x["reason"]}
                         for x in plan["delete"]
                     ],
+                    "deletionsSkipped": [
+                        {"summary": x["summary"], "reason": x["reason"]}
+                        for x in plan.get("deletions_skipped", [])
+                    ],
                     "skipped": [
                         {
                             "summary": x["summary"],
@@ -1405,6 +1606,7 @@ def sync_once(
         created = 0
         updated = 0
         deleted = 0
+        deletions_skipped_count = len(plan.get("deletions_skipped", []))
         errors: list[str] = []
         cal_id = cfg["googleCalendarId"]
 
@@ -1423,6 +1625,13 @@ def sync_once(
                 errors.append(clean_text(str(exc), 120))
 
         for item in plan["delete"]:
+            if item.get("reason") == "removed_in_wecom" and not _source_complete_for_managed_event(
+                str(item.get("wecom_key") or ""),
+                item.get("source_priv"),
+                completeness,
+            ):
+                deletions_skipped_count += 1
+                continue
             try:
                 client.delete_event(cal_id, item["event_id"])
                 deleted += 1
@@ -1430,10 +1639,13 @@ def sync_once(
                 errors.append(clean_text(str(exc), 120))
 
         out = {
-            "status": "ok" if not errors else "partial",
+            "status": "ok" if not errors and completeness.get("complete") else "partial",
             "created": created,
             "updated": updated,
             "deleted": deleted,
+            "deletionsSkipped": deletions_skipped_count,
+            "sourceComplete": bool(completeness.get("complete")),
+            "incompleteReasons": list(completeness.get("reasons") or []),
             "skipped": len(plan["skipped"]),
             "unchanged": len(plan["unchanged"]),
             "changed": created + updated + deleted,

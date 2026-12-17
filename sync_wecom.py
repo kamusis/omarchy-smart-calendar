@@ -392,6 +392,28 @@ def _validate_wecom_list_bucket(
     return valid_items, complete, reasons
 
 
+def _paginated_bucket_counts_valid(page_stats: list[tuple[int, int | None]]) -> bool:
+    """Validate declared *_count values across one or more pages.
+
+    Accepts either:
+    - per-page counts: every page with a declared count has items >= declared_count; or
+    - cumulative total count: every page declares the same total count C and
+      sum(items across all pages) >= C.
+    """
+    declared = [(n, c) for n, c in page_stats if c is not None]
+    if not declared:
+        return True
+    if all(n >= c for n, c in declared):
+        return True
+    counts = {c for _, c in declared}
+    if len(declared) == len(page_stats) and len(counts) == 1:
+        total_declared = next(iter(counts))
+        total_items = sum(n for n, _ in page_stats)
+        if total_items >= total_declared:
+            return True
+    return False
+
+
 def fetch_wecom_events(
     wecom_bin: str,
     window_start: dt.datetime,
@@ -410,6 +432,10 @@ def fetch_wecom_events(
 
     incomplete_reasons: list[str] = []
 
+    def _add_reason(reason: str) -> None:
+        if reason not in incomplete_reasons:
+            incomplete_reasons.append(reason)
+
     schedules: list[dict[str, Any]] = []
     schedules_complete = False
     if sync_schedules:
@@ -421,12 +447,13 @@ def fetch_wecom_events(
             raise SyncAbortError(f"wecom-cli calendar schedules list failed (rc={code}): {stderr[:160]}")
         data = parse_wecom_json_output(stdout, "calendar schedules list")
         schedules, sched_ok, sched_reasons = _validate_wecom_list_bucket(
-            data, "schedule_list", "schedule_list_count", "schedules"
+            data, "schedule_list", "schedule_list_count", "schedules", check_count_match=True
         )
-        incomplete_reasons.extend(sched_reasons)
+        for r in sched_reasons:
+            _add_reason(r)
         if data.get("has_more"):
             sched_ok = False
-            incomplete_reasons.append("schedules_truncated_has_more")
+            _add_reason("schedules_truncated_has_more")
         schedules_complete = sched_ok
 
     meetings: list[dict[str, Any]] = []
@@ -436,7 +463,11 @@ def fetch_wecom_events(
         seen_cursors: set[str] = set()
         pages_ok = True
         reached_end = False
-        for page_index in range(MAX_MEETING_PAGES):
+        bucket_page_stats: dict[str, list[tuple[int, int | None]]] = {
+            "created_meetings": [],
+            "attended_meetings": [],
+        }
+        for _ in range(MAX_MEETING_PAGES):
             req_obj: dict[str, Any] = {
                 "begin_time": begin_str,
                 "end_time": end_str,
@@ -451,7 +482,6 @@ def fetch_wecom_events(
             data = parse_wecom_json_output(stdout, "meeting list")
 
             raw_has_more = data.get("has_more")
-            single_page_complete = page_index == 0 and raw_has_more is False
             for bucket_name, count_name in (
                 ("created_meetings", "created_meetings_count"),
                 ("attended_meetings", "attended_meetings_count"),
@@ -461,18 +491,20 @@ def fetch_wecom_events(
                     bucket_name,
                     count_name,
                     f"meetings_{bucket_name}",
-                    check_count_match=single_page_complete,
+                    check_count_match=False,
                 )
                 meetings.extend(bucket_items)
+                raw_cnt = data.get(count_name) if count_name in data else None
+                decl_cnt = raw_cnt if _is_non_bool_int(raw_cnt) and raw_cnt >= 0 else None
+                bucket_page_stats[bucket_name].append((len(bucket_items), decl_cnt))
                 if not bucket_ok:
                     pages_ok = False
                     for r in bucket_reasons:
-                        if r not in incomplete_reasons:
-                            incomplete_reasons.append(r)
+                        _add_reason(r)
 
             if not isinstance(raw_has_more, bool):
                 pages_ok = False
-                incomplete_reasons.append("meetings_invalid_has_more")
+                _add_reason("meetings_invalid_has_more")
                 break
             if not raw_has_more:
                 reached_end = True
@@ -482,11 +514,11 @@ def fetch_wecom_events(
             next_cursor = raw_next.strip() if isinstance(raw_next, str) else ""
             if not next_cursor:
                 pages_ok = False
-                incomplete_reasons.append("meetings_invalid_next_cursor")
+                _add_reason("meetings_invalid_next_cursor")
                 break
             if next_cursor == cursor or next_cursor in seen_cursors:
                 pages_ok = False
-                incomplete_reasons.append("meetings_cyclic_next_cursor")
+                _add_reason("meetings_cyclic_next_cursor")
                 break
             if cursor:
                 seen_cursors.add(cursor)
@@ -494,17 +526,13 @@ def fetch_wecom_events(
 
         if not reached_end and pages_ok:
             pages_ok = False
-            incomplete_reasons.append("meetings_pagination_limit_reached")
+            _add_reason("meetings_pagination_limit_reached")
+        if reached_end:
+            for bucket_name, stats in bucket_page_stats.items():
+                if not _paginated_bucket_counts_valid(stats):
+                    pages_ok = False
+                    _add_reason(f"meetings_{bucket_name}_count_mismatch")
         meetings_complete = pages_ok and reached_end
-
-    completeness: dict[str, Any] = {
-        "sync_schedules": bool(sync_schedules),
-        "sync_meetings": bool(sync_meetings),
-        "schedules_complete": schedules_complete,
-        "meetings_complete": meetings_complete,
-        "complete": (not sync_schedules or schedules_complete) and (not sync_meetings or meetings_complete),
-        "reasons": incomplete_reasons,
-    }
 
     normalized: list[dict[str, Any]] = []
     seen_meeting_slots: set[tuple[str, str]] = set()
@@ -517,6 +545,8 @@ def fetch_wecom_events(
         start_dt = parse_wecom_datetime(sched.get("begin_time", ""), sched.get("timezone"))
         end_dt = parse_wecom_datetime(sched.get("end_time", ""), sched.get("timezone"))
         if not start_dt:
+            schedules_complete = False
+            _add_reason("schedules_dropped_malformed_record")
             continue
         if not end_dt or end_dt <= start_dt:
             end_dt = start_dt + dt.timedelta(minutes=30)
@@ -525,6 +555,8 @@ def fetch_wecom_events(
 
         subject = clean_text(sched.get("subject"), MAX_TITLE_LEN)
         if not subject:
+            schedules_complete = False
+            _add_reason("schedules_dropped_malformed_record")
             continue
 
         meeting_info = sched.get("meeting") if isinstance(sched.get("meeting"), dict) else {}
@@ -585,6 +617,8 @@ def fetch_wecom_events(
         start_dt = parse_wecom_datetime(mtg.get("begin_time", ""), mtg.get("timezone"))
         end_dt = parse_wecom_datetime(mtg.get("end_time", ""), mtg.get("timezone"))
         if not start_dt:
+            meetings_complete = False
+            _add_reason("meetings_dropped_malformed_record")
             continue
         if not end_dt or end_dt <= start_dt:
             end_dt = start_dt + dt.timedelta(minutes=30)
@@ -593,6 +627,8 @@ def fetch_wecom_events(
 
         subject = clean_text(mtg.get("subject"), MAX_TITLE_LEN)
         if not subject:
+            meetings_complete = False
+            _add_reason("meetings_dropped_malformed_record")
             continue
 
         start_utc_key = start_dt.astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M")
@@ -705,6 +741,15 @@ def fetch_wecom_events(
                 suffix += 1
         used_keys.add(key)
         ev["wecom_key"] = key
+
+    completeness: dict[str, Any] = {
+        "sync_schedules": bool(sync_schedules),
+        "sync_meetings": bool(sync_meetings),
+        "schedules_complete": schedules_complete,
+        "meetings_complete": meetings_complete,
+        "complete": (not sync_schedules or schedules_complete) and (not sync_meetings or meetings_complete),
+        "reasons": incomplete_reasons,
+    }
 
     return normalized, completeness
 
@@ -891,16 +936,16 @@ def _source_complete_for_managed_event(
     priv: dict[str, Any] | None,
     completeness: dict[str, Any] | None,
 ) -> bool:
-    """Return True only when every WeCom source that could own ``key`` was completely fetched.
+    """Return True only when every possible WeCom source for ``key`` was enabled and completely read.
 
     Fail closed when ``completeness`` is missing or uncertain:
     - ``sched:*`` keys come exclusively from ``calendar schedules list``, so they
-      require ``schedules_complete``.
-    - ``mtg:*`` and ``ev:*`` keys can be produced by either schedules (schedules
-      carrying a ``meeting_id``) or ``meeting list``; therefore every enabled
-      source must be validated complete (and at least one source must be complete).
-    - Events tagged with ``wecomSource`` belonging to a disabled source are never
-      deleted.
+      require ``sync_schedules`` and ``schedules_complete`` (and reject a
+      conflicting ``wecomSource`` tag).
+    - ``mtg:*``, ``ev:*``, and any legacy/unknown keys can originate from EITHER
+      ``calendar schedules list`` (schedules carrying a ``meeting_id``) OR
+      ``meeting list``. Therefore BOTH sources must be enabled and validated
+      complete before deleting such an event.
     """
     if not isinstance(completeness, dict):
         return False
@@ -910,22 +955,16 @@ def _source_complete_for_managed_event(
     meetings_ok = bool(completeness.get("meetings_complete"))
 
     source_tag = str((priv or {}).get(MANAGED_PROP_SOURCE) or "").strip().lower()
-    if source_tag == "schedule" and not sync_schedules:
-        return False
-    if source_tag == "meeting" and not sync_meetings:
-        return False
 
     if key.startswith("sched:"):
+        if source_tag and source_tag != "schedule":
+            return False
         return sync_schedules and schedules_ok
 
-    # mtg:*, ev:*, or unknown keys can originate from schedules or meetings
-    if not (sync_schedules or sync_meetings):
-        return False
-    if sync_schedules and not schedules_ok:
-        return False
-    if sync_meetings and not meetings_ok:
-        return False
-    return True
+    # mtg:*, ev:*, or legacy untagged keys can be produced by either schedules or
+    # meetings — never delete unless BOTH possible sources were enabled and
+    # validated complete.
+    return sync_schedules and schedules_ok and sync_meetings and meetings_ok
 
 
 def compute_sync_plan(

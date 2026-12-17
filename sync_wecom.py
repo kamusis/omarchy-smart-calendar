@@ -187,6 +187,18 @@ def _safe_id_str(val: Any) -> str:
     return str(val).strip()
 
 
+def _validate_optional_id(val: Any) -> tuple[str, bool]:
+    """Parse an optional WeCom identifier, flagging malformed types or blank strings."""
+    if val is None or val == "":
+        return "", True
+    if isinstance(val, bool) or not isinstance(val, (str, int)):
+        return "", False
+    cleaned = str(val).strip()
+    if not cleaned:
+        return "", False
+    return cleaned, True
+
+
 def _is_safe_wecom_executable(path_str: str) -> str | None:
     if not path_str:
         return None
@@ -572,12 +584,31 @@ def fetch_wecom_events(
             _add_reason("schedules_dropped_malformed_record")
             continue
 
-        meeting_info = sched.get("meeting") if isinstance(sched.get("meeting"), dict) else {}
-        meeting_id = _safe_id_str(meeting_info.get("meeting_id"))
+        raw_meeting = sched.get("meeting")
+        if raw_meeting is not None and not isinstance(raw_meeting, dict):
+            meeting_info: dict[str, Any] = {}
+            meeting_id = ""
+            schedules_complete = False
+            _add_reason("schedules_invalid_source_identity")
+        else:
+            meeting_info = raw_meeting if isinstance(raw_meeting, dict) else {}
+            meeting_id, mid_ok = _validate_optional_id(meeting_info.get("meeting_id"))
+            if not mid_ok:
+                schedules_complete = False
+                _add_reason("schedules_invalid_source_identity")
         raw_meeting_code = re.sub(r"[^0-9]", "", _safe_id_str(meeting_info.get("meeting_code")))
         meeting_code = raw_meeting_code if re.fullmatch(r"[0-9]{9,11}", raw_meeting_code) else ""
-        schedule_id = _safe_id_str(sched.get("schedule_id"))
-        repeat_rule = sched.get("repeat_rule") if isinstance(sched.get("repeat_rule"), dict) else {}
+        schedule_id, sid_ok = _validate_optional_id(sched.get("schedule_id"))
+        if not sid_ok or (not schedule_id and not meeting_id):
+            schedules_complete = False
+            _add_reason("schedules_invalid_source_identity")
+        raw_repeat = sched.get("repeat_rule")
+        if raw_repeat is not None and not isinstance(raw_repeat, dict):
+            repeat_rule: dict[str, Any] = {}
+            schedules_complete = False
+            _add_reason("schedules_invalid_source_identity")
+        else:
+            repeat_rule = raw_repeat if isinstance(raw_repeat, dict) else {}
         is_repeat = bool(repeat_rule.get("is_repeat"))
 
         room_obj = sched.get("meeting_room")
@@ -604,6 +635,7 @@ def fetch_wecom_events(
 
         normalized.append(
             {
+                "origin_feed": "schedule",
                 "source": "meeting" if meeting_id else "schedule",
                 "meeting_id": meeting_id,
                 "meeting_code": meeting_code,
@@ -626,7 +658,7 @@ def fetch_wecom_events(
     # 2) Add any meetings from `meeting list` that were not present in `schedule_list`
     unmatched_meetings: list[dict[str, Any]] = []
     for mtg in meetings:
-        meeting_id = _safe_id_str(mtg.get("meeting_id"))
+        meeting_id, mid_ok = _validate_optional_id(mtg.get("meeting_id"))
         start_dt = parse_wecom_datetime(mtg.get("begin_time", ""), mtg.get("timezone"))
         end_dt = parse_wecom_datetime(mtg.get("end_time", ""), mtg.get("timezone"))
         if not start_dt:
@@ -643,6 +675,14 @@ def fetch_wecom_events(
             meetings_complete = False
             _add_reason("meetings_dropped_malformed_record")
             continue
+
+        if not mid_ok or not meeting_id:
+            meetings_complete = False
+            _add_reason("meetings_invalid_source_identity")
+        raw_is_repeat = mtg.get("is_repeat_meeting")
+        if raw_is_repeat is not None and not isinstance(raw_is_repeat, bool):
+            meetings_complete = False
+            _add_reason("meetings_invalid_source_identity")
 
         start_utc_key = start_dt.astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M")
         end_utc_key = end_dt.astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M")
@@ -710,6 +750,7 @@ def fetch_wecom_events(
         room_name = clean_text(raw.get("meeting_room"), MAX_LOCATION_LEN)
         normalized.append(
             {
+                "origin_feed": "meeting",
                 "source": "meeting",
                 "meeting_id": mid,
                 "meeting_code": "",
@@ -743,6 +784,12 @@ def fetch_wecom_events(
                 f"{ev['subject']}|{ev['start_dt'].isoformat()}".encode("utf-8")
             ).hexdigest()[:16]
             base_key = f"ev:{fallback}"
+            if ev.get("origin_feed") == "meeting":
+                meetings_complete = False
+                _add_reason("meetings_fallback_key_used")
+            else:
+                schedules_complete = False
+                _add_reason("schedules_fallback_key_used")
 
         key = base_key
         if key in used_keys:

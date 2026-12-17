@@ -1248,17 +1248,19 @@ Panel {
 
                       width: root.cellWidth
                       height: root.cellHeight
-                      radius: Math.max(4, Style.cornerRadius)
+                      radius: Style.cornerRadius > 0 ? Math.max(4, Style.cornerRadius) : Style.space(3)
                       color: isSelected
-                        ? Style.selectionFillFor(root.contentForeground, Commons.Color.accent)
+                        ? Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.08)
                         : (dayMouse.containsMouse
-                            ? Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.07)
+                            ? Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.045)
                             : "transparent")
+                      border.width: isSelected ? Style.spacing.hairline : 0
+                      border.color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.26)
 
                       // Rounded accent pill behind Today's date number (HEY-style)
                       Rectangle {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        y: Style.space(4)
+                        y: Style.space(3)
                         width: Math.max(height, dayNumber.implicitWidth + Style.space(12))
                         height: dayNumber.implicitHeight + Style.space(2)
                         radius: height / 2
@@ -1287,7 +1289,7 @@ Panel {
                         visible: parent.hasEvents
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
-                        anchors.bottomMargin: Style.space(4)
+                        anchors.bottomMargin: Style.space(3)
                         spacing: Style.space(2)
                         opacity: modelData.inMonth ? 1.0 : 0.45
 
@@ -1296,10 +1298,12 @@ Panel {
 
                           Rectangle {
                             required property var modelData
-                            width: Math.max(Style.space(13), chipLabel.implicitWidth + Style.space(5))
+                            width: Math.max(Style.space(14), chipLabel.implicitWidth + Style.space(6))
                             height: Style.space(12)
-                            radius: Style.space(4)
+                            radius: Style.space(3)
                             color: modelData.color
+                            border.width: Style.spacing.hairline
+                            border.color: Qt.rgba(0, 0, 0, 0.10)
 
                             Text {
                               id: chipLabel
@@ -1660,11 +1664,11 @@ Panel {
                       }
                       readonly property bool isOnline: !isPhysical && Boolean(effectiveMeetingUrl)
                       readonly property bool hasMapImage: root.showRouteMaps && isPhysical && Boolean(travel && travel.mapImagePath)
-                      readonly property bool canRemind: (isPhysical || isOnline) && Boolean(travel && travel.leaveByIso)
-                      readonly property bool reminderArmed: Boolean(travel && travel.reminderArmed)
-                      readonly property bool reminderScheduled: Boolean(travel && travel.reminderScheduled)
                       readonly property bool isNow: root.isEventOngoing(modelData)
                       readonly property bool isPast: root.isEventPast(modelData)
+                      readonly property bool canRemind: !isPast && (isPhysical || isOnline) && Boolean(travel && travel.leaveByIso)
+                      readonly property bool reminderArmed: Boolean(travel && travel.reminderArmed)
+                      readonly property bool reminderScheduled: Boolean(travel && travel.reminderScheduled)
                       readonly property bool isAllDayPill: Boolean(modelData.allDay) && !isPhysical && !isOnline
                       readonly property color calColor: root.colorForEvent(modelData)
                       readonly property string calColorHex: root.colorForEvent(modelData)

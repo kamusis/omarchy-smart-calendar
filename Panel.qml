@@ -577,9 +577,10 @@ Panel {
   FileView {
     id: calendarCacheFile
     path: root.calendarCachePath
-    watchChanges: false
+    watchChanges: true
     printErrors: false
     onLoaded: root.applyCalendarPayload(text())
+    onFileChanged: reload()
   }
 
   FileView {

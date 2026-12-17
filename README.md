@@ -4,6 +4,14 @@ A drop-in replacement for Omarchy's built-in clock & calendar panel (`omarchy.cl
 
 ![Smart Calendar preview](preview.png)
 
+> *Month view with top-bar departure countdown pill (`Leave 18:21 (42m) +1`), theme-adaptive pastel count chips, all-day pills, one-click meeting Join, and an embedded Tokyo route map thumbnail.*
+
+### Views & In-Panel Settings
+
+| Upcoming 14-Day Agenda (`u`) | In-Panel Settings (`s` / `⚙`) |
+| :---: | :---: |
+| ![Upcoming 14-day agenda view](docs/upcoming-view.png) | ![In-panel settings view](docs/settings-view.png) |
+
 ## Features
 
 - **Full `omarchy.clock` drop-in**: Keeps the year/life progress bars, ISO week numbers, keyboard navigation (`←`/`→`, `[`/`]`, `t`, `w`, `r`, plus `u` for Upcoming, `s` for Settings, `j` to Join meeting), and Omarchy's default `Super + Ctrl + Alt + D` calendar hotkey (`clonedFrom: "omarchy.clock"`).
@@ -21,7 +29,7 @@ A drop-in replacement for Omarchy's built-in clock & calendar panel (`omarchy.cl
 - **Smart Location & Venue Extraction**:
   - Works out of the box with deterministic address parsing + geocoding (GSI Japan / Nominatim) — **no AI provider is contacted unless you explicitly opt in**.
   - Optional **opt-in** (`travel.aiEnrichment.enabled: true` with an explicit `provider`) tool-free AI enrichment cleans noisy venue strings, extracts venues mentioned inside event titles when `location` is empty, and adds localized departure/parking notes using strictly tool-free inference (`"http"` OpenAI-compatible HTTPS/loopback endpoint, `"pi"` with `--no-tools`, or `"claude"` with `--tools ""`, passing private prompt text over `stdin` only).
-  - Detects online meeting URLs (Zoom, Google Meet, Microsoft Teams, Webex, etc.) and displays a one-click **Join** pill instead of a driving route.
+  - Detects online meeting URLs (Zoom, Google Meet, Microsoft Teams, Webex, Tencent Meeting / `wemeet://` meeting codes, Feishu, DingTalk) and displays a one-click **Join** pill instead of a driving route.
 - **Embedded Route Map Thumbnails**:
   - Renders crisp local route preview PNGs (`pycairo` + GSI Pale in Japan / OpenStreetMap worldwide) showing primary & alternative routes, origin/destination markers, and a duration/distance pill.
   - Click the map or icons to jump straight into **Google Maps** or **Google Maps Driving Navigation** with origin and destination pre-filled.
@@ -50,6 +58,21 @@ omarchy bar put io.github.kamusis.smart-calendar --section center
 ```
 
 > **Note:** After the first installation, restart the shell once (`omarchy-restart-shell`) if the popup shows a cached component from a previous clock widget.
+
+## Keyboard Shortcuts
+
+| Key | Action |
+|---|---|
+| `Super + Ctrl + Alt + D` | Toggle Smart Calendar popup (Omarchy default calendar hotkey) |
+| `←` / `→` or `[` / `]` | Previous / next month |
+| `{` / `}` | Previous / next year |
+| `t` | Jump back to Today (Month view) |
+| `u` | Toggle **Upcoming (Next 14 Days)** view |
+| `s` | Toggle **In-Panel Settings (`⚙`)** |
+| `j` | Join the next online meeting directly |
+| `w` | Toggle week start (Sunday / Monday) |
+| `r` | Trigger immediate calendar sync |
+| `Esc` | Return to Month view (or close popup) |
 
 ## Configuration
 

@@ -159,6 +159,28 @@ def language_prompt_name(lang_code: str) -> str:
     return "English"
 
 
+def format_meeting_reminder_message(
+    lang_code: str, title: str, start_time: str, provider: str, lead_minutes: int
+) -> str:
+    low = (lang_code or "").lower()
+    details: list[str] = []
+    if start_time:
+        details.append(start_time)
+    if provider:
+        details.append(provider)
+    if low.startswith("zh"):
+        if lead_minutes > 0:
+            details.append(f"{lead_minutes}分钟后")
+        return f"即将开会：{title}" + (f"（{' · '.join(details)}）" if details else "")
+    if low.startswith("ja"):
+        if lead_minutes > 0:
+            details.append(f"{lead_minutes}分後")
+        return f"まもなく開始：{title}" + (f"（{' · '.join(details)}）" if details else "")
+    if lead_minutes > 0:
+        details.append(f"in {lead_minutes} min")
+    return f"Meeting soon: {title}" + (f" ({' · '.join(details)})" if details else "")
+
+
 def format_reminder_message(
     lang_code: str, title: str, start_time: str, place: str, drive_minutes: int
 ) -> str:
@@ -1112,6 +1134,11 @@ def sync_omarchy_reminders(
     auto_enabled = travel_cfg.get("autoReminder", True) is not False
     same_day_only = travel_cfg.get("reminderSameDayOnly", True) is not False
     win_hours = max(1, min(168, int(travel_cfg.get("reminderWindowHours", 6) or 6)))
+    raw_mtg_lead = travel_cfg.get("meetingReminderMinutes", 10)
+    try:
+        meeting_lead = max(0, min(60, int(raw_mtg_lead)))
+    except (TypeError, ValueError):
+        meeting_lead = 10
     prefs = load_reminder_prefs()
     muted_set = set(prefs["muted"])
     forced_set = set(prefs["forced"])
@@ -1131,8 +1158,12 @@ def sync_omarchy_reminders(
         item["reminderArmed"] = False
         item["reminderScheduled"] = False
 
-        if item.get("kind") != "physical":
+        kind = item.get("kind")
+        if kind not in ("physical", "online"):
             continue
+        if kind == "online" and meeting_lead <= 0 and tkey not in forced_set:
+            continue
+
         leave_iso = str(item.get("leaveByIso", "") or "")
         if not leave_iso:
             continue
@@ -1167,9 +1198,13 @@ def sync_omarchy_reminders(
         ev = events_by_key.get(tkey) or {}
         ev_title = clamp_str(ev.get("title", ""), 50) or "Event"
         place = clamp_str(item.get("placeName", ""), 40)
-        drive_min = int(item.get("driveMinutes", 0) or 0)
         start_time = str(ev.get("sortKey", "") or "")
-        message = format_reminder_message(lang_code, ev_title, start_time, place, drive_min)
+        if kind == "online":
+            lead_used = meeting_lead if meeting_lead > 0 else 10
+            message = format_meeting_reminder_message(lang_code, ev_title, start_time, place, lead_used)
+        else:
+            drive_min = int(item.get("driveMinutes", 0) or 0)
+            message = format_reminder_message(lang_code, ev_title, start_time, place, drive_min)
         if leave_dt.date() != today:
             message = f"[{leave_dt.strftime('%m-%d')}] {message}"
 
@@ -1210,7 +1245,7 @@ def handle_toggle_reminder(tkey: str, config_path: Path, events_path: Path, cach
     cache = load_json_safe(cache_path)
     items = cache.get("items") if isinstance(cache.get("items"), dict) else {}
     item = items.get(tkey)
-    if not isinstance(item, dict) or item.get("kind") != "physical":
+    if not isinstance(item, dict) or item.get("kind") not in ("physical", "online"):
         return 0
 
     prefs = load_reminder_prefs()
@@ -1646,6 +1681,11 @@ def main() -> int:
 
         lookahead_days = max(1, min(60, int(travel_cfg.get("lookaheadDays", 14) or 14)))
         default_buffer = max(0, min(60, int(travel_cfg.get("bufferMinutes", 15) or 15)))
+        raw_mtg_lead = travel_cfg.get("meetingReminderMinutes", 10)
+        try:
+            meeting_lead = max(0, min(60, int(raw_mtg_lead)))
+        except (TypeError, ValueError):
+            meeting_lead = 10
         infer_from_title = bool(ai_cfg and ai_cfg.get("inferLocationFromTitle", True))
 
         now_local = dt.datetime.now().astimezone()
@@ -1673,11 +1713,36 @@ def main() -> int:
                 active_keys.add(tkey)
                 loc = str(ev.get("location", "") or "").strip()
 
-                meeting = detect_online_meeting(loc)
+                ev_meeting_url = str(ev.get("meetingUrl", "") or "").strip()
+                ev_meeting_provider = str(ev.get("meetingProvider", "") or "").strip()
+                if ev_meeting_url.startswith("https://"):
+                    meeting = (ev_meeting_url, ev_meeting_provider or "Online")
+                else:
+                    meeting = detect_online_meeting(loc)
                 if meeting is not None:
                     m_url, m_label = meeting
+                    m_leave_by = ""
+                    m_leave_iso = ""
+                    start_iso = str(ev.get("startIso", "") or "")
+                    if start_iso and not ev.get("allDay") and meeting_lead > 0:
+                        try:
+                            st = dt.datetime.fromisoformat(start_iso)
+                            rem_dt = (st - dt.timedelta(minutes=meeting_lead)).replace(second=0, microsecond=0)
+                            m_leave_by = (
+                                rem_dt.strftime("%H:%M")
+                                if rem_dt.date() == st.date()
+                                else rem_dt.strftime("%m-%d %H:%M")
+                            )
+                            m_leave_iso = rem_dt.isoformat(timespec="seconds")
+                        except ValueError:
+                            pass
                     existing = items.get(tkey)
-                    if not existing or existing.get("kind") != "online" or existing.get("meetingUrl") != m_url:
+                    if (
+                        not existing
+                        or existing.get("kind") != "online"
+                        or existing.get("meetingUrl") != m_url
+                        or existing.get("leaveByIso") != m_leave_iso
+                    ):
                         items[tkey] = {
                             "kind": "online",
                             "originHash": origin_hash,
@@ -1691,14 +1756,16 @@ def main() -> int:
                             "distanceKm": 0,
                             "rawDriveMinutes": 0,
                             "driveMinutes": 0,
-                            "bufferMinutes": 0,
-                            "leaveBy": "",
-                            "leaveByIso": "",
+                            "bufferMinutes": meeting_lead,
+                            "leaveBy": m_leave_by,
+                            "leaveByIso": m_leave_iso,
                             "reminderArmed": False,
+                            "reminderScheduled": False,
                             "reminderMuted": False,
                             "routeSummary": "",
                             "note": "",
                             "source": "url",
+                            "aiDestination": "",
                             "updatedAt": now_iso,
                         }
                         changed = True

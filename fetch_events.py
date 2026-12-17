@@ -35,6 +35,58 @@ MAX_LOCATION_LEN = 120
 MAX_CALENDAR_NAME_LEN = 40
 MAX_RRULE_ITERATIONS = 5000
 
+DEFAULT_CALENDAR_COLORS = [
+    "#7eb6ff",  # sky pastel
+    "#f598b0",  # rose pastel
+    "#7bd9a8",  # mint pastel
+    "#f6cc6e",  # amber pastel
+    "#c1a3f9",  # lavender pastel
+    "#78d8e6",  # cyan pastel
+    "#f6ab7a",  # peach pastel
+    "#a8c9f9",  # periwinkle pastel
+]
+
+MEETING_PROVIDERS = [
+    ("zoom.us", "Zoom"),
+    ("meet.google.com", "Google Meet"),
+    ("teams.microsoft.com", "Teams"),
+    ("teams.live.com", "Teams"),
+    ("webex.com", "Webex"),
+    ("meeting.tencent.com", "Tencent Meeting"),
+    ("voovmeeting.com", "VooV Meeting"),
+    ("vc.feishu.cn", "Feishu"),
+    ("meeting.dingtalk.com", "DingTalk"),
+    ("meet.jit.si", "Jitsi"),
+    ("whereby.com", "Whereby"),
+]
+
+URL_RE = re.compile(r"https://[^\s<>\"')\]）}]+")
+
+
+def normalize_hex_color(raw: str | None, fallback_index: int = 0) -> str:
+    text = str(raw or "").strip()
+    if re.match(r"^#[0-9a-fA-F]{6}$", text):
+        return text.lower()
+    return DEFAULT_CALENDAR_COLORS[fallback_index % len(DEFAULT_CALENDAR_COLORS)]
+
+
+def extract_meeting_link(*texts: str | None) -> tuple[str, str]:
+    """Return (https_url, provider_label) if a known online meeting URL is found."""
+    for raw in texts:
+        if not raw:
+            continue
+        cleaned = clean_text(raw, 2000)
+        for m in URL_RE.finditer(cleaned):
+            candidate = m.group(0).rstrip(".,;:!?")
+            try:
+                host = (urllib.parse.urlparse(candidate).hostname or "").lower()
+            except ValueError:
+                continue
+            for domain, label in MEETING_PROVIDERS:
+                if host == domain or host.endswith("." + domain):
+                    return candidate, label
+    return "", ""
+
 WEEKDAY_MAP = {
     "MO": 0,
     "TU": 1,
@@ -460,6 +512,7 @@ def parse_ics_events(
     calendar_name: str,
     window_start: dt.date,
     window_end: dt.date,
+    calendar_color: str = DEFAULT_CALENDAR_COLORS[0],
 ) -> list[dict]:
     lines = unfold_lines(ics_text)
     raw_events: list[dict] = []
@@ -499,6 +552,10 @@ def parse_ics_events(
             cur["summary"] = value
         elif name == "LOCATION":
             cur["location"] = value
+        elif name == "DESCRIPTION":
+            cur["description"] = value
+        elif name == "X-GOOGLE-CONFERENCE":
+            cur["conference"] = value
         elif name == "STATUS":
             cur["status"] = value.strip().upper()
         elif name == "RRULE":
@@ -583,6 +640,9 @@ def parse_ics_events(
 
         title = clean_text(ev.get("summary"), MAX_TITLE_LEN) or "(Untitled)"
         location = clean_text(ev.get("location"), MAX_LOCATION_LEN)
+        meeting_url, meeting_provider = extract_meeting_link(
+            ev.get("conference"), ev.get("location"), ev.get("description")
+        )
 
         for occ_start in starts:
             key = recurrence_key(occ_start, all_day)
@@ -606,8 +666,12 @@ def parse_ics_events(
                             "allDay": True,
                             "location": location,
                             "calendar": calendar_name,
+                            "calendarColor": calendar_color,
                             "sortKey": "00:00",
                             "startIso": "",
+                            "endIso": "",
+                            "meetingUrl": meeting_url,
+                            "meetingProvider": meeting_provider,
                         }
                     )
                     cur_d += dt.timedelta(days=1)
@@ -662,8 +726,12 @@ def parse_ics_events(
                             "allDay": cur_d != s_date and cur_d != e_date,
                             "location": location,
                             "calendar": calendar_name,
+                            "calendarColor": calendar_color,
                             "sortKey": sort_key,
                             "startIso": local_start.isoformat(timespec="seconds") if cur_d == s_date else "",
+                            "endIso": local_end.isoformat(timespec="seconds"),
+                            "meetingUrl": meeting_url,
+                            "meetingProvider": meeting_provider,
                         }
                     )
                     cur_d += dt.timedelta(days=1)
@@ -742,8 +810,12 @@ def group_events(occurrences: list[dict]) -> dict[str, list[dict]]:
                 "allDay": occ["allDay"],
                 "location": occ["location"],
                 "calendar": occ["calendar"],
+                "calendarColor": occ.get("calendarColor", DEFAULT_CALENDAR_COLORS[0]),
                 "sortKey": occ["sortKey"],
                 "startIso": occ.get("startIso", ""),
+                "endIso": occ.get("endIso", ""),
+                "meetingUrl": occ.get("meetingUrl", ""),
+                "meetingProvider": occ.get("meetingProvider", ""),
                 "travelKey": travel_key,
             }
         )
@@ -798,14 +870,15 @@ def load_config(path: Path) -> tuple[list[dict], int, bool]:
     calendars: list[dict] = []
     raw_cals = data.get("calendars", [])
     if isinstance(raw_cals, list):
-        for entry in raw_cals[:MAX_CALENDARS]:
+        for idx, entry in enumerate(raw_cals[:MAX_CALENDARS]):
             if not isinstance(entry, dict):
                 continue
             url = str(entry.get("url", "")).strip()
             if not url:
                 continue
             name = clean_text(str(entry.get("name", "Calendar")), MAX_CALENDAR_NAME_LEN)
-            calendars.append({"name": name or "Calendar", "url": url})
+            color = normalize_hex_color(entry.get("color"), idx)
+            calendars.append({"name": name or "Calendar", "url": url, "color": color})
     return calendars, refresh, wecom_enabled
 
 
@@ -881,11 +954,12 @@ def main() -> int:
     for cal in calendars:
         try:
             ics_text = fetch_https_ics(cal["url"])
-            occs = parse_ics_events(ics_text, cal["name"], window_start, window_end)
+            occs = parse_ics_events(ics_text, cal["name"], window_start, window_end, cal["color"])
             all_occs.extend(occs)
         except (urllib.error.URLError, ValueError, TimeoutError, OSError) as exc:
             errors.append(f"{cal['name']}: {exc}")
 
+    cal_meta = [{"name": cal["name"], "color": cal["color"]} for cal in calendars]
     if not all_occs and errors:
         payload = {
             "status": "error",
@@ -893,6 +967,7 @@ def main() -> int:
             "updatedAt": now_iso,
             "refreshMinutes": refresh_minutes,
             "calendarCount": len(calendars),
+            "calendars": cal_meta,
             "wecomSyncEnabled": wecom_sync_enabled,
             "eventsByDate": {},
         }
@@ -903,6 +978,7 @@ def main() -> int:
             "updatedAt": now_iso,
             "refreshMinutes": refresh_minutes,
             "calendarCount": len(calendars),
+            "calendars": cal_meta,
             "wecomSyncEnabled": wecom_sync_enabled,
             "eventsByDate": group_events(all_occs),
         }

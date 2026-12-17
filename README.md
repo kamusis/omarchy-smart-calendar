@@ -6,8 +6,17 @@ A drop-in replacement for Omarchy's built-in clock & calendar panel (`omarchy.cl
 
 ## Features
 
-- **Full `omarchy.clock` drop-in**: Keeps the year/life progress bars, ISO week numbers, keyboard navigation (`←`/`→`, `[`/`]`, `t`, `w`, `r`), and Omarchy's default `Super + Ctrl + Alt + D` calendar hotkey (`clonedFrom: "omarchy.clock"`).
-- **Private ICS Calendar Sync**: Reads one or more HTTPS `.ics` feeds (Google Calendar private iCal address, Fastmail, Nextcloud, iCloud, etc.) with RRULE recurrence expansion, timezone normalization, and local caching.
+- **Full `omarchy.clock` drop-in**: Keeps the year/life progress bars, ISO week numbers, keyboard navigation (`←`/`→`, `[`/`]`, `t`, `w`, `r`, plus `u` for Upcoming, `s` for Settings, `j` to Join meeting), and Omarchy's default `Super + Ctrl + Alt + D` calendar hotkey (`clonedFrom: "omarchy.clock"`).
+- **Theme-Adaptive Pastel UI**:
+  - Month grid shows **per-calendar pastel count chips** (`1`, `2`, `+N`) with day-cell hover previews and a rounded accent pill for Today.
+  - All-day events render as slim pastel pills; timed events render as color-coded cards with **`NOW`** ongoing highlights and subtle past-event dimming.
+  - Optional per-calendar `"color": "#RRGGBB"` in `calendar.json` (auto-assigned from a theme-friendly pastel palette when omitted).
+- **Top-Bar Next-Event & Departure Countdown Pill**:
+  - Shows your next physical departure (`󰄋 Dinner · Leave 17:40 (15m)`), upcoming meeting (`󰃭 Review · in 12m`), or ongoing event (`· until 12:00`) right beside the clock, with hover agenda preview and configurable lookahead (`30m` / `1h` / `3h` / `Today`).
+- **`MONTH` / `UPCOMING` Views & In-Panel Settings (`⚙`)**:
+  - Switch between the classic **Month** grid and a **Next 14 Days (`UPCOMING`)** grouped agenda with quick Join/Directions buttons and click-to-jump navigation.
+  - Native in-panel **Settings (`⚙`)** to toggle bar pill, lookahead window, route map thumbnails, per-calendar visibility (`hiddenCalendars`), and inspect live integration status (origin, routing, disclosed AI destination, WeCom sync) — persisted in Omarchy `shell.json` without overwriting `calendar.json`.
+- **Private ICS Calendar Sync**: Reads one or more HTTPS `.ics` feeds (Google Calendar private iCal address, Fastmail, Nextcloud, iCloud, etc.) with RRULE recurrence expansion, timezone normalization, online meeting link extraction (Zoom, Google Meet, Teams, Webex, Tencent Meeting, Feishu, DingTalk), and local caching.
 - **Instant Opening (Background Pre-Computation)**: Travel lookups never block opening the panel. Whenever the calendar syncs in the background, upcoming events are enriched asynchronously and cached in `~/.cache/omarchy/calendar-travel.json`.
 - **Smart Location & Venue Extraction**:
   - Works out of the box with deterministic address parsing + geocoding (GSI Japan / Nominatim) — **no AI provider is contacted unless you explicitly opt in**.
@@ -19,8 +28,8 @@ A drop-in replacement for Omarchy's built-in clock & calendar panel (`omarchy.cl
 - **Traffic-Aware Driving ETAs**:
   - Zero-key default via **OSRM** road-network routing + realistic urban traffic/parking buffer.
   - Optional **Google Routes API v2** (`TRAFFIC_AWARE`) when you provide your own `googleMapsApiKey` (automatically refreshes same-day traffic every 60 minutes).
-- **Automatic Native Omarchy Departure Reminders**:
-  - Automatically arms native `systemd-run --user` timers (compatible with `omarchy-reminder` and the top bar `omarchy.indicators` bell) **on the day of the event** so your reminder bell stays clean until the day you actually need to leave.
+- **Automatic Native Omarchy Departure & Meeting Reminders**:
+  - Automatically arms native `systemd-run --user` timers (compatible with `omarchy-reminder` and the top bar `omarchy.indicators` bell) **on the day of the event** for both physical departure times and online meetings (`meetingReminderMinutes`, default `10` min before start; `0` to disable).
   - Future days show a subtle scheduled bell (`󰂜`) inside the calendar card, with a one-click toggle to mute or re-enable per event.
 - **Optional WeCom (`wecom-cli`) → Google Calendar One-Way Sync** *(disabled by default)*:
   - Opt-in integration for Enterprise WeChat (企业微信) users: periodically mirrors upcoming WeCom meetings and calendar schedules one-way into Google Calendar with full idempotency (creates new items, patches modified items in place via private `extendedProperties`, and deletes managed items removed in WeCom within the sync window).
@@ -66,6 +75,7 @@ Copy [`calendar.example.json`](calendar.example.json) to `~/.config/omarchy/cale
     "renderMap": true,
     "autoReminder": true,
     "reminderSameDayOnly": true,
+    "meetingReminderMinutes": 10,
     "googleMapsApiKey": ""
   },
   "wecomSync": {
@@ -84,6 +94,7 @@ Copy [`calendar.example.json`](calendar.example.json) to `~/.config/omarchy/cale
   "calendars": [
     {
       "name": "Google",
+      "color": "#7eb6ff",
       "url": "https://calendar.google.com/calendar/ical/YOUR_CALENDAR_ID/private-YOUR_SECRET_TOKEN/basic.ics"
     }
   ]

@@ -17,6 +17,7 @@
     "renderMap": true,
     "autoReminder": true,
     "reminderSameDayOnly": true,
+    "meetingReminderMinutes": 10,
     "googleMapsApiKey": ""
   },
   "wecomSync": {
@@ -35,6 +36,7 @@
   "calendars": [
     {
       "name": "Google",
+      "color": "#7eb6ff",
       "url": "https://calendar.google.com/calendar/ical/YOUR_CALENDAR_ID/private-YOUR_SECRET_TOKEN/basic.ics"
     }
   ]

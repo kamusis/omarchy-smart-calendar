@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "io.github.kamusis.smart-calendar",
   "name": "Smart Calendar",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "kamusis",
-  "description": "Clock & calendar panel with Google Calendar (.ics) sync, AI location extraction, route map thumbnails, driving ETAs, and automatic Omarchy departure reminders.",
+  "description": "Clock & calendar panel with Google Calendar (.ics) sync, pastel event chips, next-event/departure bar pill, UPCOMING view, route maps, driving ETAs, and automatic reminders.",
   "kinds": [
     "bar-widget"
   ],

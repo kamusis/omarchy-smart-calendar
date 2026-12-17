@@ -838,6 +838,15 @@ def compute_sync_plan(
     }
 
 
+def _build_no_redirect_https_opener() -> urllib.request.OpenerDirector:
+    """Build an HTTPS-only OpenerDirector with redirects disabled (no token cross-origin leak)."""
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.HTTPSHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    return opener
+
+
 def _http_json(
     url: str,
     method: str = "GET",
@@ -845,12 +854,16 @@ def _http_json(
     body_bytes: bytes | None = None,
     timeout: int = HTTP_TIMEOUT_SECONDS,
 ) -> tuple[int, dict[str, Any]]:
+    parsed = urllib.parse.urlparse((url or "").strip())
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise SyncAbortError("Only https:// Google API requests are permitted")
     req_headers = {"User-Agent": USER_AGENT}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, data=body_bytes, headers=req_headers, method=method)
+    opener = _build_no_redirect_https_opener()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             status = resp.status
             raw = resp.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:

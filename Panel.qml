@@ -1491,21 +1491,6 @@ Panel {
                     font.pixelSize: Style.font.caption
                   }
                 }
-
-                Row {
-                  anchors.right: parent.right
-                  anchors.rightMargin: -Style.space(8)
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(2)
-
-                  PanelActionButton {
-                    iconText: "󰏫"
-                    tooltipText: strings.t("agenda.openConfig")
-                    foreground: root.contentForeground
-                    fontFamily: root.contentFontFamily
-                    onClicked: root.openCalendarConfig()
-                  }
-                }
               }
 
               // Unconfigured setup card

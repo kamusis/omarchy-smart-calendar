@@ -4,7 +4,7 @@ A drop-in replacement for Omarchy's built-in clock & calendar panel (`omarchy.cl
 
 ![Smart Calendar preview](preview.png)
 
-> *Month view with top-bar departure countdown pill (`Leave 18:21 (42m) +1`), theme-adaptive pastel count chips, all-day pills, one-click meeting Join, and an embedded Tokyo route map thumbnail.*
+> *Month view with top-bar departure countdown pill (`Leave 21:36 (45m) +1`), theme-adaptive pastel count chips, all-day pills, one-click meeting Join, and an embedded Tokyo route map thumbnail.*
 
 ### Views & In-Panel Settings
 

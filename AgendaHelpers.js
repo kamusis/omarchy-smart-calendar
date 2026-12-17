@@ -100,13 +100,13 @@ function visibleEventsForDate(eventsByDate, key, hiddenList) {
 function dayChips(events, fallbackHex) {
   if (!Array.isArray(events) || events.length === 0) return []
   var order = []
-  var counts = {}
-  var colors = {}
+  var counts = Object.create(null)
+  var colors = Object.create(null)
   for (var i = 0; i < events.length; i++) {
     var ev = events[i]
     if (!ev) continue
     var key = String(ev.calendar || "default")
-    if (!counts[key]) {
+    if (!Object.prototype.hasOwnProperty.call(counts, key)) {
       order.push(key)
       counts[key] = 0
       colors[key] = eventColor(ev, fallbackHex)

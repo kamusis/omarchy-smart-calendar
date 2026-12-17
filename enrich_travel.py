@@ -1715,9 +1715,15 @@ def main() -> int:
 
                 ev_meeting_url = str(ev.get("meetingUrl", "") or "").strip()
                 ev_meeting_provider = str(ev.get("meetingProvider", "") or "").strip()
-                is_safe_mtg = ev_meeting_url.startswith("https://") or bool(
-                    re.fullmatch(r"wemeet://page/inmeeting\?meeting_code=[0-9]{9,11}", ev_meeting_url)
-                )
+                is_safe_mtg = False
+                if re.fullmatch(r"wemeet://page/inmeeting\?meeting_code=[0-9]{9,11}", ev_meeting_url):
+                    is_safe_mtg = True
+                elif re.fullmatch(r"https://[^\s<>\"'`\\]+", ev_meeting_url):
+                    try:
+                        parsed_m = urllib.parse.urlparse(ev_meeting_url)
+                        is_safe_mtg = parsed_m.scheme.lower() == "https" and bool(parsed_m.hostname)
+                    except ValueError:
+                        is_safe_mtg = False
                 if is_safe_mtg:
                     meeting = (ev_meeting_url, ev_meeting_provider or "Online")
                 else:

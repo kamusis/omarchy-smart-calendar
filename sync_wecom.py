@@ -181,6 +181,12 @@ def load_wecom_config(config_path: Path) -> dict[str, Any]:
     return cfg
 
 
+def _safe_id_str(val: Any) -> str:
+    if isinstance(val, bool) or not isinstance(val, (str, int)):
+        return ""
+    return str(val).strip()
+
+
 def _is_safe_wecom_executable(path_str: str) -> str | None:
     if not path_str:
         return None
@@ -197,10 +203,17 @@ def _is_safe_wecom_executable(path_str: str) -> str | None:
         return None
     try:
         st = resolved.stat()
+        parent_st = resolved.parent.stat()
+        raw_parent_st = raw_path.parent.stat()
     except OSError:
         return None
-    # Refuse group- or world-writable binaries
-    if (st.st_mode & 0o022) != 0:
+    euid = os.geteuid()
+    # Refuse binaries or parent directories owned by untrusted users or group/world-writable
+    if st.st_uid not in (0, euid) or (st.st_mode & 0o022) != 0:
+        return None
+    if parent_st.st_uid not in (0, euid) or (parent_st.st_mode & 0o022) != 0:
+        return None
+    if raw_parent_st.st_uid not in (0, euid) or (raw_parent_st.st_mode & 0o022) != 0:
         return None
     return str(resolved)
 
@@ -560,10 +573,10 @@ def fetch_wecom_events(
             continue
 
         meeting_info = sched.get("meeting") if isinstance(sched.get("meeting"), dict) else {}
-        meeting_id = str(meeting_info.get("meeting_id") or "").strip()
-        raw_meeting_code = re.sub(r"[^0-9]", "", str(meeting_info.get("meeting_code") or ""))
+        meeting_id = _safe_id_str(meeting_info.get("meeting_id"))
+        raw_meeting_code = re.sub(r"[^0-9]", "", _safe_id_str(meeting_info.get("meeting_code")))
         meeting_code = raw_meeting_code if re.fullmatch(r"[0-9]{9,11}", raw_meeting_code) else ""
-        schedule_id = str(sched.get("schedule_id") or "").strip()
+        schedule_id = _safe_id_str(sched.get("schedule_id"))
         repeat_rule = sched.get("repeat_rule") if isinstance(sched.get("repeat_rule"), dict) else {}
         is_repeat = bool(repeat_rule.get("is_repeat"))
 
@@ -613,7 +626,7 @@ def fetch_wecom_events(
     # 2) Add any meetings from `meeting list` that were not present in `schedule_list`
     unmatched_meetings: list[dict[str, Any]] = []
     for mtg in meetings:
-        meeting_id = str(mtg.get("meeting_id") or "").strip()
+        meeting_id = _safe_id_str(mtg.get("meeting_id"))
         start_dt = parse_wecom_datetime(mtg.get("begin_time", ""), mtg.get("timezone"))
         end_dt = parse_wecom_datetime(mtg.get("end_time", ""), mtg.get("timezone"))
         if not start_dt:
@@ -996,14 +1009,16 @@ def compute_sync_plan(
         if is_managed:
             key = str(priv[MANAGED_PROP_KEY])
             if key in managed_by_key:
-                duplicate_managed_to_delete.append(
-                    {
-                        "event_id": str(item.get("id") or ""),
-                        "wecom_key": key,
-                        "summary": str(item.get("summary") or ""),
-                        "reason": "duplicate_managed",
-                    }
-                )
+                dup_id = _safe_id_str(item.get("id"))
+                if dup_id:
+                    duplicate_managed_to_delete.append(
+                        {
+                            "event_id": dup_id,
+                            "wecom_key": key,
+                            "summary": str(item.get("summary") or ""),
+                            "reason": "duplicate_managed",
+                        }
+                    )
             else:
                 managed_by_key[key] = item
         else:
@@ -1027,12 +1042,13 @@ def compute_sync_plan(
         existing = managed_by_key.get(key)
         if existing is not None:
             priv = (existing.get("extendedProperties") or {}).get("private") or {}
+            existing_id = _safe_id_str(existing.get("id"))
             if priv.get(MANAGED_PROP_HASH) == content_hash:
                 unchanged.append({"wecom_key": key, "summary": body["summary"]})
-            else:
+            elif existing_id:
                 to_update.append(
                     {
-                        "event_id": str(existing.get("id") or ""),
+                        "event_id": existing_id,
                         "wecom_key": key,
                         "body": body,
                     }
@@ -1132,7 +1148,10 @@ def _http_json(
                 raise SyncAbortError("Google API response exceeded size limit")
             if not raw:
                 return status, {}
-            return status, json.loads(raw.decode("utf-8", errors="replace"))
+            decoded = json.loads(raw.decode("utf-8", errors="replace"))
+            if not isinstance(decoded, dict):
+                raise SyncAbortError("Google API returned non-object JSON")
+            return status, decoded
     except urllib.error.HTTPError as exc:
         err_tag = ""
         try:
@@ -1299,8 +1318,11 @@ class GoogleCalendarClient:
         return resp
 
     def patch_event(self, calendar_id: str, event_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        clean_ev_id = str(event_id or "").strip()
+        if not clean_ev_id:
+            raise SyncAbortError("Refusing to patch Google Calendar event with empty event_id")
         cal_seg = urllib.parse.quote(calendar_id, safe="")
-        ev_seg = urllib.parse.quote(event_id, safe="")
+        ev_seg = urllib.parse.quote(clean_ev_id, safe="")
         url = f"{GOOGLE_CALENDAR_API}/calendars/{cal_seg}/events/{ev_seg}?sendUpdates=none"
         _, resp = _http_json(
             url,
@@ -1311,8 +1333,11 @@ class GoogleCalendarClient:
         return resp
 
     def delete_event(self, calendar_id: str, event_id: str) -> None:
+        clean_ev_id = str(event_id or "").strip()
+        if not clean_ev_id:
+            raise SyncAbortError("Refusing to delete Google Calendar event with empty event_id")
         cal_seg = urllib.parse.quote(calendar_id, safe="")
-        ev_seg = urllib.parse.quote(event_id, safe="")
+        ev_seg = urllib.parse.quote(clean_ev_id, safe="")
         url = f"{GOOGLE_CALENDAR_API}/calendars/{cal_seg}/events/{ev_seg}?sendUpdates=none"
         _http_json(url, method="DELETE", headers=self._auth_headers())
 
@@ -1340,6 +1365,7 @@ def run_interactive_google_auth(client_path: Path, token_path: Path) -> int:
     )
 
     result: dict[str, str] = {}
+    result_lock = threading.Lock()
     done_event = threading.Event()
 
     class CallbackHandler(http.server.BaseHTTPRequestHandler):
@@ -1352,25 +1378,37 @@ def run_interactive_google_auth(client_path: Path, token_path: Path) -> int:
             qs = urllib.parse.parse_qs(parsed.query)
             got_state = (qs.get("state") or [""])[0]
             if not secrets.compare_digest(got_state, state):
-                result["error"] = "OAuth state mismatch"
+                # Ignore stray/spoofed local requests without aborting the legitimate flow
                 msg = "Authentication failed: state mismatch."
                 self.send_response(400)
-            elif "error" in qs:
-                result["error"] = (qs.get("error") or ["unknown"])[0]
-                msg = f"Authentication cancelled: {html.escape(result['error'])}"
-                self.send_response(400)
-            elif "code" in qs:
-                result["code"] = qs["code"][0]
-                msg = "Google Calendar authorized for Omarchy Smart Calendar. You may close this tab."
-                self.send_response(200)
-            else:
-                result["error"] = "Missing authorization code"
-                msg = "Authentication failed: missing code."
-                self.send_response(400)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(f"<html><body><h3>{msg}</h3></body></html>".encode("utf-8"))
+                return
+
+            with result_lock:
+                if done_event.is_set():
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(b"<html><body><h3>Authorization already completed.</h3></body></html>")
+                    return
+                if "error" in qs:
+                    result["error"] = (qs.get("error") or ["unknown"])[0]
+                    msg = f"Authentication cancelled: {html.escape(result['error'])}"
+                    self.send_response(400)
+                elif "code" in qs:
+                    result["code"] = qs["code"][0]
+                    msg = "Google Calendar authorized for Omarchy Smart Calendar. You may close this tab."
+                    self.send_response(200)
+                else:
+                    result["error"] = "Missing authorization code"
+                    msg = "Authentication failed: missing code."
+                    self.send_response(400)
+                done_event.set()
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             self.wfile.write(f"<html><body><h3>{msg}</h3></body></html>".encode("utf-8"))
-            done_event.set()
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -1504,8 +1542,16 @@ def sync_once(
         return {"status": "disabled", "changed": 0}
 
     # Acquire non-blocking lock so overlapping background runs silently skip
+    if lock_path.is_symlink():
+        return {"status": "skipped", "reason": "unsafe_lock_path", "changed": 0}
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    lock_flags = os.O_CREAT | os.O_RDWR
+    if hasattr(os, "O_NOFOLLOW"):
+        lock_flags |= os.O_NOFOLLOW
+    try:
+        lock_fd = os.open(lock_path, lock_flags, 0o600)
+    except OSError:
+        return {"status": "skipped", "reason": "lock_error", "changed": 0}
     try:
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

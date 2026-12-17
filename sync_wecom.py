@@ -130,6 +130,7 @@ def load_wecom_config(config_path: Path) -> dict[str, Any]:
         "googleTokenFile": str(DEFAULT_TOKEN_PATH),
         "wecomBin": "",
         "includeMeetingRoomsInLocation": False,
+        "includeMeetingCode": False,
         "titlePrefix": "",
         "syncMeetings": True,
         "syncSchedules": True,
@@ -162,6 +163,7 @@ def load_wecom_config(config_path: Path) -> dict[str, Any]:
     cfg["googleTokenFile"] = str(raw.get("googleTokenFile", "")).strip()
     cfg["wecomBin"] = str(raw.get("wecomBin", "")).strip()
     cfg["includeMeetingRoomsInLocation"] = bool(raw.get("includeMeetingRoomsInLocation", False))
+    cfg["includeMeetingCode"] = bool(raw.get("includeMeetingCode", False))
     cfg["titlePrefix"] = clean_text(raw.get("titlePrefix", ""), 32)
     cfg["syncMeetings"] = bool(raw.get("syncMeetings", True))
     cfg["syncSchedules"] = bool(raw.get("syncSchedules", True))
@@ -374,6 +376,8 @@ def fetch_wecom_events(
 
         meeting_info = sched.get("meeting") if isinstance(sched.get("meeting"), dict) else {}
         meeting_id = str(meeting_info.get("meeting_id") or "").strip()
+        raw_meeting_code = re.sub(r"[^0-9]", "", str(meeting_info.get("meeting_code") or ""))
+        meeting_code = raw_meeting_code if re.fullmatch(r"[0-9]{9,11}", raw_meeting_code) else ""
         schedule_id = str(sched.get("schedule_id") or "").strip()
         repeat_rule = sched.get("repeat_rule") if isinstance(sched.get("repeat_rule"), dict) else {}
         is_repeat = bool(repeat_rule.get("is_repeat"))
@@ -404,6 +408,7 @@ def fetch_wecom_events(
             {
                 "source": "meeting" if meeting_id else "schedule",
                 "meeting_id": meeting_id,
+                "meeting_code": meeting_code,
                 "sub_meeting_id": "",
                 "schedule_id": schedule_id,
                 "is_repeat": is_repeat,
@@ -505,6 +510,7 @@ def fetch_wecom_events(
             {
                 "source": "meeting",
                 "meeting_id": mid,
+                "meeting_code": "",
                 "sub_meeting_id": smid,
                 "schedule_id": "",
                 "is_repeat": item["is_repeat"],
@@ -621,6 +627,8 @@ def build_google_event_body(ev: dict[str, Any], cfg: dict[str, Any]) -> tuple[di
         desc_lines.append(f"会议室：{ev['room']}")
     elif ev.get("location") and not include_room:
         desc_lines.append(f"地点：{ev['location']}")
+    if cfg.get("includeMeetingCode") and ev.get("meeting_code"):
+        desc_lines.append(f"会议号：{ev['meeting_code']}")
     if ev.get("creator_name"):
         desc_lines.append(f"发起人：{ev['creator_name']}")
     if ev.get("attendees"):

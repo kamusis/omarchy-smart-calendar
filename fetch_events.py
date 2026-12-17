@@ -61,6 +61,10 @@ MEETING_PROVIDERS = [
 ]
 
 URL_RE = re.compile(r"https://[^\s<>\"')\]）}]+")
+MEETING_CODE_RE = re.compile(
+    r"(?:会议号|會議號|meeting\s*(?:id|code))\s*[:：#]?\s*([0-9][0-9\-\s]{7,14}[0-9])",
+    re.IGNORECASE,
+)
 
 
 def normalize_hex_color(raw: str | None, fallback_index: int = 0) -> str:
@@ -71,11 +75,13 @@ def normalize_hex_color(raw: str | None, fallback_index: int = 0) -> str:
 
 
 def extract_meeting_link(*texts: str | None) -> tuple[str, str]:
-    """Return (https_url, provider_label) if a known online meeting URL is found."""
+    """Return (meeting_url, provider_label) for known HTTPS links or Tencent/WeCom meeting codes."""
+    cleaned_texts: list[str] = []
     for raw in texts:
         if not raw:
             continue
         cleaned = clean_text(raw, 2000)
+        cleaned_texts.append(cleaned)
         for m in URL_RE.finditer(cleaned):
             candidate = m.group(0).rstrip(".,;:!?")
             try:
@@ -85,6 +91,14 @@ def extract_meeting_link(*texts: str | None) -> tuple[str, str]:
             for domain, label in MEETING_PROVIDERS:
                 if host == domain or host.endswith("." + domain):
                     return candidate, label
+
+    for cleaned in cleaned_texts:
+        m = MEETING_CODE_RE.search(cleaned)
+        if not m:
+            continue
+        digits = re.sub(r"[^0-9]", "", m.group(1))
+        if re.fullmatch(r"[0-9]{9,11}", digits):
+            return f"wemeet://page/inmeeting?meeting_code={digits}", "Tencent Meeting"
     return "", ""
 
 WEEKDAY_MAP = {

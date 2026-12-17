@@ -337,12 +337,18 @@ function computeBarPill(eventsByDate, travelByKey, todayKey, nowMs, hiddenList, 
   }
 }
 
+function isSafeMeetingOrWebUrl(url) {
+  var clean = String(url || "").trim()
+  return /^https:\/\/[^\s]+$/.test(clean)
+    || /^wemeet:\/\/page\/inmeeting\?meeting_code=[0-9]{9,11}$/.test(clean)
+}
+
 function findJoinableMeetingUrl(selectedEvents, todayEvents, travelByKey, nowMs) {
   function urlOf(ev) {
     if (!ev) return ""
-    if (ev.meetingUrl && /^https:\/\/[^\s]+$/.test(String(ev.meetingUrl))) return String(ev.meetingUrl)
+    if (ev.meetingUrl && isSafeMeetingOrWebUrl(ev.meetingUrl)) return String(ev.meetingUrl).trim()
     var tr = (travelByKey && ev.travelKey) ? travelByKey[String(ev.travelKey)] : null
-    if (tr && tr.meetingUrl && /^https:\/\/[^\s]+$/.test(String(tr.meetingUrl))) return String(tr.meetingUrl)
+    if (tr && tr.meetingUrl && isSafeMeetingOrWebUrl(tr.meetingUrl)) return String(tr.meetingUrl).trim()
     return ""
   }
 

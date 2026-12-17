@@ -1715,7 +1715,10 @@ def main() -> int:
 
                 ev_meeting_url = str(ev.get("meetingUrl", "") or "").strip()
                 ev_meeting_provider = str(ev.get("meetingProvider", "") or "").strip()
-                if ev_meeting_url.startswith("https://"):
+                is_safe_mtg = ev_meeting_url.startswith("https://") or bool(
+                    re.fullmatch(r"wemeet://page/inmeeting\?meeting_code=[0-9]{9,11}", ev_meeting_url)
+                )
+                if is_safe_mtg:
                     meeting = (ev_meeting_url, ev_meeting_provider or "Online")
                 else:
                     meeting = detect_online_meeting(loc)

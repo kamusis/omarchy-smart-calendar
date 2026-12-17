@@ -28,6 +28,7 @@
     "googleOAuthClientFile": "~/.config/omarchy/google-oauth-client.json",
     "googleTokenFile": "~/.config/omarchy/wecom-gcal-token.json",
     "includeMeetingRoomsInLocation": false,
+    "includeMeetingCode": false,
     "titlePrefix": "",
     "syncMeetings": true,
     "syncSchedules": true,

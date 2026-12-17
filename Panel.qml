@@ -423,7 +423,7 @@ Panel {
 
   function openExternalUrl(url) {
     var clean = String(url || "").trim()
-    if (!/^https:\/\/[^\s]+$/.test(clean)) return
+    if (!/^https:\/\/[^\s]+$/.test(clean) && !/^wemeet:\/\/page\/inmeeting\?meeting_code=[0-9]{9,11}$/.test(clean)) return
     root.close()
     openUrlProc.command = ["xdg-open", clean]
     openUrlProc.running = true
